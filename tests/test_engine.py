@@ -1,8 +1,10 @@
 from pathlib import Path
+import json
 
 from brain.config import Settings
 from brain.engine import BrainEngine, EmptyIndexError, QueryResult, Source
 from brain.ollama_client import ChatResult, OllamaDown
+from brain.llm import ModelCapabilities
 
 
 class FakeNode:
@@ -70,12 +72,25 @@ def test_query_returns_answer_sources_timing(tmp_path):
 def test_query_default_uses_no_thinking(tmp_path):
     s = make_settings(tmp_path)
     client = FakeClient()
+    client.model_capabilities = lambda: ModelCapabilities(
+        "ollama", s.llm_model, True, True, True, True)
     eng = make_engine(s, client)
     eng.query("What did I tell you?")
     call = client.calls[0]
     assert call["think"] is False
     assert call["max_tokens"] is None
     assert call["keep_alive"] == s.keep_alive
+
+
+def test_empty_normal_model_answer_gets_a_clear_retry_message(tmp_path):
+    class EmptyAnswerClient(FakeClient):
+        def chat(self, messages, **kw):
+            self.calls.append({"messages": messages, **kw})
+            return ChatResult(text="", thinking="", eval_count=5, tok_per_s=0.0)
+
+    eng = make_engine(make_settings(tmp_path), EmptyAnswerClient())
+    result = eng.query("Explain a general topic.")
+    assert result.answer == "I couldn't generate an answer just now. Please try again."
 
 
 def test_general_support_request_does_not_search_personal_files(tmp_path):
@@ -85,6 +100,80 @@ def test_general_support_request_does_not_search_personal_files(tmp_path):
     assert result.sources == []
     assert eng._index.retrieve_calls == []
     assert "Mass Nithish" not in client.calls[0]["messages"][0]["content"]
+
+
+def test_general_recommendation_does_not_retrieve_unrelated_local_files(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+
+    result = eng.query("What is the best game for mobile?")
+
+    assert result.sources == []
+    assert eng._index.retrieve_calls == []
+    system_prompt = client.calls[0]["messages"][0]["content"]
+    assert "Treat 'best' as subjective" in system_prompt
+    assert "Never invent or repeat awards" in system_prompt
+
+
+def test_structured_recommendation_returns_a_concrete_pick(tmp_path):
+    class RecommendationClient(FakeClient):
+        def model_capabilities(self, **_kwargs):
+            return ModelCapabilities("ollama", "test", True, True, True, False)
+
+        def chat(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            return ChatResult(json.dumps({
+                "choice": "Stardew Valley",
+                "reason": "It offers a polished mix of farming, exploration, and relaxed play.",
+                "tradeoff": "It is paid and has a slower pace than action games.",
+                "alternatives": [
+                    {"title": "Stardew Valley", "best_for": "farming"},
+                    {"title": "A relaxing farming simulation experience", "best_for": "farming"},
+                    {"title": "Clash of Clans", "best_for": "strategy"},
+                    {"title": "Monument Valley", "best_for": "puzzles"},
+                ],
+            }), "", 35, 20.0)
+
+    client = RecommendationClient()
+    eng = make_engine(make_settings(tmp_path), client)
+
+    result = eng.query("What is the best mobile game?")
+
+    assert result.answer.startswith("My pick: Stardew Valley.")
+    assert "Trade-off:" in result.answer
+    assert "?" not in result.answer
+    assert "Other good fits:" in result.answer
+    assert "- Clash of Clans — strategy" in result.answer
+    assert "- Monument Valley — puzzles" in result.answer
+    assert result.answer.count("Stardew Valley") == 1
+    assert "relaxing farming simulation experience" not in result.answer
+    assert client.calls[0]["format"]["required"] == [
+        "choice", "reason", "tradeoff", "alternatives"]
+    assert eng._index.retrieve_calls == []
+
+
+def test_structured_recommendation_streams_one_clean_answer(tmp_path):
+    class RecommendationClient(FakeClient):
+        def model_capabilities(self, **_kwargs):
+            return ModelCapabilities("ollama", "test", True, True, True, False)
+
+        def chat(self, messages, **kwargs):
+            self.calls.append({"messages": messages, **kwargs})
+            return ChatResult(json.dumps({
+                "choice": "Monument Valley",
+                "reason": "It is a strong fit for a short, polished puzzle game.",
+                "tradeoff": "It is paid and is not an action game.",
+                "alternatives": [],
+            }), "", 25, 20.0)
+
+    client = RecommendationClient()
+    eng = make_engine(make_settings(tmp_path), client)
+
+    events = list(eng.query_stream("What is the best mobile game?"))
+
+    assert events[0]["text"].startswith("My pick: Monument Valley.")
+    assert events[-1]["type"] == "final"
+    assert len(client.calls) == 1
 
 
 def test_self_contained_schedule_uses_current_request_not_chat_templates(tmp_path):
@@ -119,6 +208,8 @@ def test_deep_think_caps_tokens(tmp_path):
     s = Settings(llm_model="qwen3.5:4b", raw_dir=tmp_path,
                  index_path=tmp_path / "idx")
     client = FakeClient()
+    client.model_capabilities = lambda: ModelCapabilities(
+        "ollama", s.llm_model, True, True, True, True)
     eng = make_engine(s, client)
     eng.query("hard question", deep_think=True)
     call = client.calls[0]
@@ -201,6 +292,26 @@ def test_query_stream(tmp_path):
     assert events[0]["type"] == "delta"
     assert events[-1]["type"] == "final"
     assert events[-1]["sources"][0]["file"] == "meeting.md"
+    assert events[-1]["timing"]["time_to_first_token_ms"] >= 0
+
+
+def test_short_follow_up_uses_recent_history_for_retrieval_and_generation(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+    history = [
+        {"role": "user", "content": "According to my notes, when is the launch?"},
+        {"role": "assistant", "content": "The launch is on November 1."},
+    ]
+
+    events = list(eng.query_stream("What about that?", history=history))
+
+    assert eng._index.retrieve_calls == [
+        "According to my notes, when is the launch?\nWhat about that?",
+    ]
+    model_messages = client.calls[0]["messages"]
+    assert model_messages[1:3] == history
+    assert model_messages[-1] == {"role": "user", "content": "What about that?"}
+    assert events[-1]["type"] == "final"
 
 
 def test_query_stream_short_circuits_without_generation(tmp_path):
@@ -303,9 +414,37 @@ def test_identity_question_answers_with_intro_without_llm(tmp_path):
     client = FakeClient()
     eng = make_engine(make_settings(tmp_path), client)
     res = eng.query("What is your name?")
-    assert "Diya" in res.answer
+    assert res.answer.startswith("I'm Diya, an AI assistant")
+    assert "language model" in res.answer
     assert client.calls == []
     assert res.sources == []
+
+
+def test_ai_identity_and_creator_questions_use_fixed_answer(tmp_path):
+    for question in (
+        "You are an AI or an LLM model",
+        "Are you an AI?",
+        "Who created you?",
+        "Who made Diya?",
+    ):
+        client = FakeClient()
+        eng = make_engine(make_settings(tmp_path), client)
+        result = eng.query(question)
+        assert result.answer.startswith("I'm Diya, an AI assistant created by you")
+        assert "not created by Microsoft" in result.answer
+        assert eng._settings.llm_model in result.answer
+        assert len(result.answer.split()) < 40
+        assert client.calls == []
+        assert eng._index.retrieve_calls == []
+
+
+def test_capability_question_keeps_capability_summary(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+    result = eng.query("What can you do?")
+    assert "search your indexed files" in result.answer
+    assert "What I cannot do" in result.answer
+    assert client.calls == []
 
 
 def test_identity_question_streams_intro(tmp_path):
@@ -314,7 +453,7 @@ def test_identity_question_streams_intro(tmp_path):
     eng = make_engine(make_settings(tmp_path), client)
     events = list(eng.query_stream("Who are you?"))
     assert events[0] == {
-        "type": "delta", "text": persona.self_description(eng._settings.llm_model)}
+        "type": "delta", "text": persona.self_identity(eng._settings.llm_model)}
     assert events[-1]["type"] == "final"
     assert events[-1]["sources"] == []
     assert client.calls == []

@@ -51,8 +51,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
     return 'http://127.0.0.1:8400';
   }
 
-  void _submit() =>
-      widget.onConnect(_url.text, _user.text, _password.text);
+  void _submit() => widget.onConnect(_url.text, _user.text, _password.text);
 
   @override
   Widget build(BuildContext context) {
@@ -76,8 +75,16 @@ class _ConnectScreenState extends State<ConnectScreen> {
   }
 
   Widget _buildHero(BuildContext context, bool compact) {
+    final c = DiyaTokens.of(context);
     return Container(
-      color: DiyaTokens.of(context).navBg,
+      decoration: BoxDecoration(
+        color: c.navBg,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [c.navBg, Color.lerp(c.navBg, c.navTeal, .08)!, c.navBg],
+        ),
+      ),
       child: SafeArea(
         child: Padding(
           padding: EdgeInsets.all(compact ? DiyaSpacing.s5 : DiyaSpacing.s7),
@@ -86,35 +93,56 @@ class _ConnectScreenState extends State<ConnectScreen> {
             children: [
               const VoiceMark(size: 54),
               SizedBox(height: compact ? DiyaSpacing.s6 : 64),
-              Text(
-                'A little help,\nright here.',
-                style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                  color: Colors.white,
-                  fontSize: compact ? 30 : 40,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: DiyaSpacing.s3,
+                  vertical: DiyaSpacing.s2,
+                ),
+                decoration: BoxDecoration(
+                  color: c.navTeal.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: c.navTeal.withValues(alpha: .28)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.shield_outlined, color: c.navTeal, size: 15),
+                    const SizedBox(width: DiyaSpacing.s2),
+                    Text(
+                      'Private by design',
+                      style: TextStyle(
+                        color: c.navTeal,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(height: DiyaSpacing.s4),
-              const Text(
+              Text(
+                'A little clarity,\nright here.',
+                style: Theme.of(context).textTheme.displaySmall
+                    ?.copyWith(color: c.navText, fontSize: compact ? 30 : 40),
+              ),
+              const SizedBox(height: DiyaSpacing.s4),
+              Text(
                 'Diya answers from your own files and chats, on your own '
-                'machine. Nothing is sent anywhere else.',
+                'machine. Your information stays close to you.',
                 style: TextStyle(
-                  color: Color(0xFFBAC8D5),
+                  color: c.navTextMuted,
                   fontSize: 14,
                   height: 1.65,
                 ),
               ),
               const Spacer(),
-              const Row(
+              Row(
                 children: [
-                  Icon(
-                    Icons.lock_outline_rounded,
-                    color: Color(0xFF9ED3C9),
-                    size: 15,
-                  ),
+                  Icon(Icons.lock_outline_rounded, color: c.navTeal, size: 15),
                   SizedBox(width: DiyaSpacing.s2),
                   Text(
-                    'Private by design',
-                    style: TextStyle(color: Color(0xFF9ED3C9), fontSize: 12),
+                    'Your assistant, on your terms',
+                    style: TextStyle(color: c.navTextMuted, fontSize: 12),
                   ),
                 ],
               ),
@@ -143,7 +171,10 @@ class _ConnectScreenState extends State<ConnectScreen> {
                 const VoiceMark(size: 44),
                 const SizedBox(height: DiyaSpacing.s5),
               ],
-              Text('Connect to Diya', style: Theme.of(context).textTheme.headlineMedium),
+              Text(
+                'Connect to Diya',
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
               const SizedBox(height: DiyaSpacing.s2),
               Text(
                 'The Diya server should be running on this computer.',

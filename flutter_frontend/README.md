@@ -27,18 +27,18 @@ flutter devices
 flutter run -d <device-id>
 ```
 
-The Android emulator address defaults to `http://10.0.2.2:8400`, which routes to the Windows host's local backend. For a physical phone, the backend must be made reachable on the local network and the app's **Backend address** changed to the host's LAN address.
+The Android emulator address defaults to `http://10.0.2.2:8400`, which routes to the Windows host's local backend. For a physical phone live test, start `run_diya.bat` on the laptop and answer **Y** to enable private Wi-Fi access. Enter the printed `http://<laptop-ip>:8400` address in the app's **Server address** field. Keep both devices on the same private Wi-Fi; if Windows Firewall blocks the connection, allow Python on private networks.
 
 The username and password stay in memory for the current app session and are cleared when the app closes or disconnects.
 
-## Run on the web
+### Voice conversation
 
-The API does not enable cross-origin requests. Build with the backend's static path and open the Flutter page on the same origin:
+In chat, tap the voice conversation icon beside the microphone to enable
+hands-free replies. Tap the microphone to record a question; tap it again to
+finish. Diya transcribes the recording, sends it automatically, and reads the
+answer aloud. Tap the voice conversation icon again to turn this mode off.
+Voice input and output must both be ready on the backend. Voice input alone is
+also available through the microphone button and inserts the transcript into
+the composer for review before sending. Recordings are sent to the configured
+Diya backend for transcription; the microphone is not continuously active.
 
-```powershell
-flutter build web --base-href /static/flutter/
-New-Item -ItemType Directory -Force ..\brain\static\flutter | Out-Null
-Copy-Item -Recurse -Force build\web\* ..\brain\static\flutter\
-```
-
-Then open `http://127.0.0.1:8400/static/flutter/index.html` while Diya is running. The web client uses the backend origin by default.

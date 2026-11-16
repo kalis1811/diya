@@ -15,6 +15,8 @@ class MessageBubble extends StatefulWidget {
     this.ttsReady = false,
     this.speaking = false,
     this.onSpeak,
+    this.onImprove,
+    this.onHelpful,
     super.key,
   });
 
@@ -23,6 +25,8 @@ class MessageBubble extends StatefulWidget {
   final bool ttsReady;
   final bool speaking;
   final VoidCallback? onSpeak;
+  final VoidCallback? onImprove;
+  final VoidCallback? onHelpful;
 
   @override
   State<MessageBubble> createState() => _MessageBubbleState();
@@ -88,8 +92,12 @@ class _MessageBubbleState extends State<MessageBubble>
                     canSpeak: widget.ttsReady,
                     timing: message.timing,
                     streaming: message.streaming,
+                    correctionSaved: message.correctionSaved,
+                    helpfulFeedbackSaved: message.helpfulFeedbackSaved,
                     onCopy: _copy,
                     onSpeak: widget.onSpeak,
+                    onImprove: widget.onImprove,
+                    onHelpful: widget.onHelpful,
                   ),
                 ],
               ),
@@ -131,11 +139,7 @@ class _UserBubble extends StatelessWidget {
                 ),
                 child: SelectableText(
                   message.content,
-                  style: TextStyle(
-                    color: c.text,
-                    fontSize: 16,
-                    height: 1.55,
-                  ),
+                  style: TextStyle(color: c.text, fontSize: 16, height: 1.55),
                 ),
               ),
             ),
@@ -157,22 +161,15 @@ class _MarkdownAnswer extends StatelessWidget {
     final c = DiyaTokens.of(context);
     final style = MarkdownStyleSheet(
       p: TextStyle(color: c.text, fontSize: 16, height: 1.7),
-      h1: TextStyle(
-        color: c.text,
-        fontSize: 23,
-        fontWeight: FontWeight.w700,
-      ),
-      h2: TextStyle(
-        color: c.text,
-        fontSize: 19,
-        fontWeight: FontWeight.w700,
-      ),
-      h3: TextStyle(
-        color: c.text,
-        fontSize: 16,
-        fontWeight: FontWeight.w700,
-      ),
+      h1: TextStyle(color: c.text, fontSize: 23, fontWeight: FontWeight.w700),
+      h2: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w700),
+      h3: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w700),
+      h4: TextStyle(color: c.text, fontSize: 15, fontWeight: FontWeight.w600),
+      h5: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
+      h6: TextStyle(color: c.muted, fontSize: 13, fontWeight: FontWeight.w600),
       listBullet: TextStyle(color: c.teal, fontSize: 16),
+      listIndent: 20,
+      blockSpacing: 10,
       a: TextStyle(color: c.teal, decoration: TextDecoration.none),
       code: TextStyle(
         color: c.accent,
@@ -185,18 +182,45 @@ class _MarkdownAnswer extends StatelessWidget {
         borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
         border: Border.all(color: c.border),
       ),
+      codeblockPadding: const EdgeInsets.all(DiyaSpacing.s3),
       blockquoteDecoration: BoxDecoration(
         color: c.surfaceHigh,
         border: Border(left: BorderSide(color: c.teal, width: 3)),
       ),
+      blockquotePadding: const EdgeInsets.fromLTRB(
+        DiyaSpacing.s3,
+        DiyaSpacing.s2,
+        DiyaSpacing.s3,
+        DiyaSpacing.s2,
+      ),
       blockquote: TextStyle(color: c.muted, fontSize: 16, height: 1.6),
+      horizontalRuleDecoration: BoxDecoration(
+        border: Border(top: BorderSide(color: c.border)),
+      ),
       tableBorder: TableBorder.all(color: c.border),
+      tableHead: TextStyle(
+        color: c.text,
+        fontSize: 13.5,
+        fontWeight: FontWeight.w700,
+      ),
+      tableHeadAlign: TextAlign.left,
+      tableCellsPadding: const EdgeInsets.fromLTRB(
+        DiyaSpacing.s3,
+        6,
+        DiyaSpacing.s3,
+        6,
+      ),
+      tableHeadCellsDecoration: BoxDecoration(color: c.surfaceHigh),
       tableBody: TextStyle(color: c.text, fontSize: 14),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        MarkdownBody(data: message.content, selectable: true, styleSheet: style),
+        MarkdownBody(
+          data: message.content,
+          selectable: true,
+          styleSheet: style,
+        ),
         if (message.streaming)
           AnimatedBuilder(
             animation: cursor,
@@ -218,18 +242,26 @@ class _ActionRow extends StatelessWidget {
     required this.speaking,
     required this.canSpeak,
     required this.streaming,
+    required this.correctionSaved,
+    required this.helpfulFeedbackSaved,
     required this.timing,
     required this.onCopy,
     required this.onSpeak,
+    required this.onImprove,
+    required this.onHelpful,
   });
 
   final bool copied;
   final bool speaking;
   final bool canSpeak;
   final bool streaming;
+  final bool correctionSaved;
+  final bool helpfulFeedbackSaved;
   final Map<String, dynamic> timing;
   final VoidCallback onCopy;
   final VoidCallback? onSpeak;
+  final VoidCallback? onImprove;
+  final VoidCallback? onHelpful;
 
   @override
   Widget build(BuildContext context) {
@@ -242,6 +274,11 @@ class _ActionRow extends StatelessWidget {
       if (seconds != null && !streaming) '${seconds}s',
       if (tokens != null && !streaming) '$tokens tokens',
     ].join(' · ');
+    final speakingEnabled = canSpeak && !streaming;
+    final helpfulEnabled =
+        onHelpful != null && !streaming && !helpfulFeedbackSaved;
+    final improveEnabled = onImprove != null && !streaming && !correctionSaved;
+    final disabled = c.faint.withValues(alpha: .55);
     return Padding(
       padding: const EdgeInsets.only(top: DiyaSpacing.s2),
       child: Row(
@@ -249,18 +286,61 @@ class _ActionRow extends StatelessWidget {
           _ActionIcon(
             tooltip: copied ? 'Copied' : 'Copy answer',
             icon: copied ? Icons.check_rounded : Icons.copy_rounded,
-            color: copied ? c.success : c.faint,
+            color: copied ? c.success : c.muted,
             onTap: onCopy,
           ),
-          if (canSpeak && !streaming)
-            _ActionIcon(
-              tooltip: speaking ? 'Stop speaking' : 'Speak aloud',
-              icon: speaking
-                  ? Icons.stop_rounded
-                  : Icons.volume_up_rounded,
-              color: speaking ? c.accent : c.faint,
-              onTap: onSpeak,
-            ),
+          _ActionIcon(
+            tooltip: canSpeak
+                ? streaming
+                      ? 'Available when the answer finishes'
+                      : speaking
+                      ? 'Stop speaking'
+                      : 'Speak aloud'
+                : 'Voice output unavailable',
+            icon: speaking ? Icons.stop_rounded : Icons.volume_up_rounded,
+            color: speaking
+                ? c.accent
+                : speakingEnabled
+                ? c.muted
+                : disabled,
+            onTap: speakingEnabled ? onSpeak : null,
+          ),
+          _ActionIcon(
+            tooltip: helpfulFeedbackSaved
+                ? 'Thanks for the feedback'
+                : onHelpful == null
+                ? 'Feedback is unavailable right now'
+                : streaming
+                ? 'Available when the answer finishes'
+                : 'This answer was helpful',
+            icon: helpfulFeedbackSaved
+                ? Icons.thumb_up_alt_rounded
+                : Icons.thumb_up_outlined,
+            color: helpfulFeedbackSaved
+                ? c.success
+                : helpfulEnabled
+                ? c.muted
+                : disabled,
+            onTap: helpfulEnabled ? onHelpful : null,
+          ),
+          _ActionIcon(
+            tooltip: correctionSaved
+                ? 'Correction saved'
+                : onImprove == null
+                ? 'Corrections are unavailable right now'
+                : streaming
+                ? 'Available when the answer finishes'
+                : 'Teach Diya to improve future answers',
+            icon: correctionSaved
+                ? Icons.check_circle_outline_rounded
+                : Icons.tune_rounded,
+            color: correctionSaved
+                ? c.success
+                : improveEnabled
+                ? c.muted
+                : disabled,
+            onTap: improveEnabled ? onImprove : null,
+          ),
           if (meta.isNotEmpty) ...[
             const SizedBox(width: DiyaSpacing.s2),
             Text(meta, style: TextStyle(color: c.faint, fontSize: 10.5)),

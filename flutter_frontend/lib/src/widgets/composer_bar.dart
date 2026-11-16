@@ -13,11 +13,20 @@ class ComposerBar extends StatefulWidget {
     required this.recording,
     required this.recordingSeconds,
     required this.deepThink,
+    required this.deepThinkAvailable,
     required this.sttReady,
+    required this.ttsReady,
+    required this.voiceConversation,
+    required this.voiceLanguage,
+    required this.supportedVoiceLanguages,
+    required this.voiceAutoDetect,
+    required this.defaultVoiceLanguage,
     required this.onSend,
     required this.onStop,
     required this.onAttach,
     required this.onMicPressed,
+    required this.onVoiceConversationChanged,
+    required this.onVoiceLanguageChanged,
     required this.onDeepThinkChanged,
     super.key,
   });
@@ -28,11 +37,20 @@ class ComposerBar extends StatefulWidget {
   final bool recording;
   final int recordingSeconds;
   final bool deepThink;
+  final bool deepThinkAvailable;
   final bool sttReady;
+  final bool ttsReady;
+  final bool voiceConversation;
+  final String voiceLanguage;
+  final List<String> supportedVoiceLanguages;
+  final bool voiceAutoDetect;
+  final String defaultVoiceLanguage;
   final VoidCallback onSend;
   final VoidCallback onStop;
   final VoidCallback onAttach;
-  final Future<String?> Function() onMicPressed;
+  final Future<String?> Function(String language) onMicPressed;
+  final ValueChanged<bool> onVoiceConversationChanged;
+  final ValueChanged<String> onVoiceLanguageChanged;
   final ValueChanged<bool> onDeepThinkChanged;
 
   @override
@@ -56,7 +74,7 @@ class _ComposerBarState extends State<ComposerBar> {
   }
 
   Future<void> _mic() async {
-    final text = await widget.onMicPressed();
+    final text = await widget.onMicPressed(widget.voiceLanguage);
     if (text == null || text.isEmpty) return;
     final field = widget.controller;
     final base = field.text;
@@ -65,6 +83,10 @@ class _ComposerBarState extends State<ComposerBar> {
       text: insert,
       selection: TextSelection.collapsed(offset: insert.length),
     );
+    if (widget.voiceConversation) {
+      widget.onSend();
+      return;
+    }
     widget.focusNode.requestFocus();
   }
 
@@ -127,38 +149,100 @@ class _ComposerBarState extends State<ComposerBar> {
                     DiyaSpacing.s2,
                     DiyaSpacing.s2,
                   ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Read a file',
-                        onPressed: widget.busy ? null : widget.onAttach,
-                        icon: Icon(
-                          Icons.add_circle_outline_rounded,
-                          size: 20,
-                          color: widget.busy ? c.faint : c.muted,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final tools = <Widget>[
+                        IconButton(
+                          tooltip: 'Read a file',
+                          onPressed: widget.busy ? null : widget.onAttach,
+                          icon: Icon(
+                            Icons.add_circle_outline_rounded,
+                            size: 20,
+                            color: widget.busy ? c.faint : c.muted,
+                          ),
                         ),
-                      ),
-                      if (widget.sttReady)
+                        if (widget.sttReady)
+                          _SpeechLanguageMenu(
+                            value: widget.voiceLanguage,
+                            supportedLanguages: widget.supportedVoiceLanguages,
+                            autoDetect: widget.voiceAutoDetect,
+                            defaultLanguage: widget.defaultVoiceLanguage,
+                            onChanged: widget.onVoiceLanguageChanged,
+                          )
+                        else
+                          const _SpeechLanguageMenu.unavailable(),
+                        IconButton(
+                          tooltip: widget.voiceConversation
+                              ? 'Turn off voice conversation'
+                              : widget.ttsReady
+                              ? 'Turn on voice conversation'
+                              : 'Voice replies are unavailable',
+                          onPressed: widget.busy || !widget.ttsReady
+                              ? null
+                              : () => widget.onVoiceConversationChanged(
+                                  !widget.voiceConversation,
+                                ),
+                          icon: Icon(
+                            widget.voiceConversation
+                                ? Icons.record_voice_over_rounded
+                                : Icons.voice_chat_outlined,
+                            size: 20,
+                            color: !widget.ttsReady
+                                ? c.faint
+                                : widget.voiceConversation
+                                ? c.accent
+                                : c.muted,
+                          ),
+                        ),
                         _MicButton(
                           recording: widget.recording,
                           seconds: widget.recordingSeconds,
-                          onPressed: widget.busy ? null : _mic,
+                          enabled: widget.sttReady,
+                          onPressed: widget.busy || !widget.sttReady
+                              ? null
+                              : _mic,
                         ),
-                      const Spacer(),
-                      _ThinkToggle(
-                        active: widget.deepThink,
-                        onChanged: widget.busy
-                            ? null
-                            : widget.onDeepThinkChanged,
-                      ),
-                      const SizedBox(width: DiyaSpacing.s2),
-                      _SendButton(
-                        busy: widget.busy,
-                        field: widget.controller,
-                        onSend: widget.onSend,
-                        onStop: widget.onStop,
-                      ),
-                    ],
+                      ];
+                      final send = Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Tooltip(
+                            message: widget.deepThinkAvailable
+                                ? 'Optional extra thinking; this does not guarantee a correct answer.'
+                                : 'Extra thinking is not supported by this configured model.',
+                            child: _ThinkToggle(
+                              active: widget.deepThink,
+                              available: widget.deepThinkAvailable,
+                              onChanged:
+                                  widget.busy || !widget.deepThinkAvailable
+                                  ? null
+                                  : widget.onDeepThinkChanged,
+                            ),
+                          ),
+                          const SizedBox(width: DiyaSpacing.s2),
+                          _SendButton(
+                            busy: widget.busy,
+                            field: widget.controller,
+                            onSend: widget.onSend,
+                            onStop: widget.onStop,
+                          ),
+                        ],
+                      );
+                      if (constraints.maxWidth < 460) {
+                        return Row(
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(children: tools),
+                              ),
+                            ),
+                            send,
+                          ],
+                        );
+                      }
+                      return Row(children: [...tools, const Spacer(), send]);
+                    },
                   ),
                 ),
               ],
@@ -175,25 +259,142 @@ class _ComposerBarState extends State<ComposerBar> {
   }
 }
 
+class _SpeechLanguageMenu extends StatelessWidget {
+  const _SpeechLanguageMenu({
+    required this.value,
+    required this.supportedLanguages,
+    required this.autoDetect,
+    required this.defaultLanguage,
+    required this.onChanged,
+  }) : enabled = true;
+
+  const _SpeechLanguageMenu.unavailable()
+    : value = 'auto',
+      supportedLanguages = const [],
+      autoDetect = true,
+      defaultLanguage = 'en',
+      onChanged = _noop,
+      enabled = false;
+
+  static void _noop(String _) {}
+
+  final String value;
+  final List<String> supportedLanguages;
+  final bool autoDetect;
+  final String defaultLanguage;
+  final ValueChanged<String> onChanged;
+  final bool enabled;
+
+  Widget _pill(BuildContext context, String label) {
+    final c = DiyaTokens.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: DiyaSpacing.s3,
+        vertical: 6,
+      ),
+      decoration: ShapeDecoration(
+        color: c.surfaceHigh,
+        shape: StadiumBorder(side: BorderSide(color: c.border)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.translate_rounded,
+            size: 13,
+            color: enabled ? c.faint : c.faint.withValues(alpha: .6),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: enabled ? c.muted : c.faint,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          Icon(Icons.expand_more_rounded, size: 14, color: c.faint),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = DiyaTokens.of(context);
+    final autoLabel = autoDetect
+        ? 'Auto'
+        : 'Auto · ${defaultLanguage.toUpperCase()}';
+    final label = value == 'auto'
+        ? autoLabel
+        : value == 'ta'
+        ? 'தமிழ்'
+        : 'English';
+    if (!enabled) {
+      return Tooltip(
+        message: 'Voice input is unavailable',
+        child: _pill(context, 'Auto'),
+      );
+    }
+    return Semantics(
+      label: 'Speech recognition language: $label',
+      child: PopupMenuButton<String>(
+        tooltip: 'Speech recognition language',
+        initialValue: value,
+        onSelected: onChanged,
+        color: c.surfaceHigh,
+        position: PopupMenuPosition.over,
+        itemBuilder: (context) => [
+          PopupMenuItem(
+            value: 'auto',
+            child: Text(
+              autoDetect
+                  ? 'Detect language automatically'
+                  : 'Default (${defaultLanguage.toUpperCase()})',
+            ),
+          ),
+          PopupMenuItem(
+            value: 'en',
+            enabled: supportedLanguages.contains('en'),
+            child: const Text('English'),
+          ),
+          PopupMenuItem(
+            value: 'ta',
+            enabled: supportedLanguages.contains('ta'),
+            child: const Text('தமிழ்'),
+          ),
+        ],
+        child: _pill(context, label),
+      ),
+    );
+  }
+}
+
 class _MicButton extends StatelessWidget {
   const _MicButton({
     required this.recording,
     required this.seconds,
     required this.onPressed,
+    this.enabled = true,
   });
 
   final bool recording;
   final int seconds;
   final VoidCallback? onPressed;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final c = DiyaTokens.of(context);
     if (!recording) {
       return IconButton(
-        tooltip: 'Speak your question',
+        tooltip: enabled ? 'Speak your question' : 'Voice input is unavailable',
         onPressed: onPressed,
-        icon: Icon(Icons.mic_none_rounded, size: 20, color: c.muted),
+        icon: Icon(
+          Icons.mic_none_rounded,
+          size: 20,
+          color: enabled ? c.muted : c.faint,
+        ),
       );
     }
     return TextButton.icon(
@@ -216,9 +417,14 @@ class _MicButton extends StatelessWidget {
 }
 
 class _ThinkToggle extends StatelessWidget {
-  const _ThinkToggle({required this.active, required this.onChanged});
+  const _ThinkToggle({
+    required this.active,
+    required this.available,
+    required this.onChanged,
+  });
 
   final bool active;
+  final bool available;
   final ValueChanged<bool>? onChanged;
 
   @override
@@ -227,7 +433,9 @@ class _ThinkToggle extends StatelessWidget {
     return Semantics(
       button: true,
       toggled: active,
-      label: 'Think mode',
+      label: available
+          ? 'Think mode, optional and not guaranteed to be correct'
+          : 'Extra thinking is not supported by the configured model',
       child: Material(
         color: active ? c.accentSoft : Colors.transparent,
         shape: StadiumBorder(
@@ -305,7 +513,7 @@ class _SendButton extends StatelessWidget {
           icon: Icon(
             Icons.arrow_upward_rounded,
             size: 18,
-            color: hasText ? Colors.white : c.faint,
+            color: hasText ? c.canvas : c.faint,
           ),
         );
       },

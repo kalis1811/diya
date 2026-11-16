@@ -40,47 +40,54 @@ class ChatHeader extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final tight = constraints.maxWidth < 520;
+          final showKnowledge = !compact && constraints.maxWidth >= 640;
+          final showSavePill = constraints.maxWidth >= 480;
           return Row(
             children: [
               Flexible(
-                child: Text(
-                  model.isEmpty ? 'Local assistant' : model,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: c.muted,
-                    fontSize: 14,
+                child: Tooltip(
+                  message: model.isEmpty
+                      ? 'No model reported by the server'
+                      : 'Model: $model',
+                  child: Text(
+                    _friendlyModel(model),
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: c.muted, fontSize: 14),
                   ),
                 ),
               ),
-              if (!compact) ...[
+              if (showKnowledge) ...[
                 const SizedBox(width: DiyaSpacing.s3),
                 Container(width: 1, height: 18, color: c.border),
                 const SizedBox(width: DiyaSpacing.s3),
                 Text(
                   '$indexedChunks knowledge pieces',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: c.muted,
-                    fontSize: 14,
-                  ),
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: c.muted, fontSize: 14),
                 ),
               ],
               const Spacer(),
-              if (!tight) ...[
-                _VoicePill(
-                  icon: Icons.volume_up_rounded,
-                  ready: ttsReady,
-                  tooltip: ttsReady ? 'Voice output ready (Piper)' : 'Voice output unavailable',
-                ),
-                const SizedBox(width: DiyaSpacing.s2),
-                _VoicePill(
-                  icon: Icons.mic_none_rounded,
-                  ready: sttReady,
-                  tooltip: sttReady ? 'Voice input ready (Vosk)' : 'Voice input unavailable',
-                ),
+              _VoicePill(
+                icon: Icons.volume_up_rounded,
+                ready: ttsReady,
+                tooltip: ttsReady
+                    ? 'Voice output ready (Piper)'
+                    : 'Voice output unavailable',
+              ),
+              const SizedBox(width: DiyaSpacing.s2),
+              _VoicePill(
+                icon: Icons.mic_none_rounded,
+                ready: sttReady,
+                tooltip: sttReady
+                    ? 'Voice input ready (Vosk)'
+                    : 'Voice input unavailable',
+              ),
+              if (showSavePill) ...[
                 const SizedBox(width: DiyaSpacing.s3),
+                _SavePill(ready: mongoReady),
               ],
-              if (!tight) _SavePill(ready: mongoReady),
+              const SizedBox(width: DiyaSpacing.s2),
               IconButton(
                 tooltip: 'Toggle light / dark',
                 onPressed: onToggleTheme,
@@ -97,6 +104,23 @@ class ChatHeader extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Turns registry-style names (hf.co/org/model-GGUF:latest) into a short label.
+String _friendlyModel(String model) {
+  if (model.isEmpty) return 'Local assistant';
+  var name = model;
+  final slash = name.lastIndexOf('/');
+  if (slash >= 0 && slash < name.length - 1) name = name.substring(slash + 1);
+  final colon = name.lastIndexOf(':');
+  if (colon > 0) name = name.substring(0, colon);
+  for (final suffix in ['.gguf', '-GGUF', '-gguf']) {
+    if (name.toLowerCase().endsWith(suffix.toLowerCase())) {
+      name = name.substring(0, name.length - suffix.length);
+    }
+  }
+  name = name.replaceAll('_', ' ').trim();
+  return name.isEmpty ? model : name;
 }
 
 class _VoicePill extends StatelessWidget {
@@ -122,11 +146,7 @@ class _VoicePill extends StatelessWidget {
           color: ready ? c.tealSoft : c.surfaceHigh,
           borderRadius: BorderRadius.circular(8),
         ),
-        child: Icon(
-          icon,
-          size: 13,
-          color: ready ? c.teal : c.faint,
-        ),
+        child: Icon(icon, size: 13, color: ready ? c.teal : c.faint),
       ),
     );
   }

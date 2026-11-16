@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -7,8 +9,10 @@ import '../theme/diya_tokens.dart';
 import 'chat_header.dart';
 import 'composer_bar.dart';
 import 'error_note.dart';
+import 'mesh_backdrop.dart';
 import 'message_bubble.dart';
 import 'thinking_indicator.dart';
+import 'voice_conversation_screen.dart';
 import 'welcome_view.dart';
 
 /// The chat surface: header, message list or welcome hero, composer.
@@ -41,9 +45,15 @@ class _ChatPageState extends State<ChatPage> {
   final _composerFocus = FocusNode();
   final _scroll = ScrollController();
   int _seenTick = 0;
+  bool _voiceConversation = false;
+  String _voiceLanguage = 'auto';
+  bool _wasBusy = false;
 
   ChatController get chat => widget.chat;
   VoiceController get voice => widget.voice;
+  String get _speechOutputLanguage => _voiceLanguage == 'auto'
+      ? (voice.transcriptionLanguage ?? chat.sttDefaultLanguage)
+      : _voiceLanguage;
 
   @override
   void initState() {
@@ -63,6 +73,25 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _onChatChanged() {
+    final wasBusy = _wasBusy;
+    _wasBusy = chat.busy;
+    if (_voiceConversation && wasBusy && !chat.busy && chat.error == null) {
+      final index = chat.messages.length - 1;
+      if (index >= 0 && !chat.messages[index].isUser) {
+        final message = chat.messages[index];
+        if (!message.streaming &&
+            message.content.trim().isNotEmpty &&
+            message.timing.isNotEmpty) {
+          unawaited(
+            voice.toggleSpeak(
+              'm$index',
+              message.content,
+              language: _speechOutputLanguage,
+            ),
+          );
+        }
+      }
+    }
     if (chat.scrollTick == _seenTick) return;
     _seenTick = chat.scrollTick;
     WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
@@ -101,6 +130,32 @@ class _ChatPageState extends State<ChatPage> {
     _composerFocus.requestFocus();
   }
 
+  Future<void> _openVoiceConversation() async {
+    if (!chat.sttReady || !chat.ttsReady) return;
+    setState(() => _voiceConversation = true);
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        opaque: true,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            VoiceConversationScreen(
+              voice: voice,
+              chat: chat,
+              language: _voiceLanguage,
+              supportedLanguages: chat.sttLanguages,
+              autoDetect: chat.sttAutoDetect,
+              defaultLanguage: chat.sttDefaultLanguage,
+              onLanguageChanged: (language) => setState(() {
+                _voiceLanguage = language;
+              }),
+              onClose: () => Navigator.of(context).pop(),
+            ),
+        transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
+    );
+    if (mounted) setState(() => _voiceConversation = false);
+  }
+
   void _usePrompt(String prompt) {
     _composer.value = TextEditingValue(
       text: prompt,
@@ -134,6 +189,116 @@ class _ChatPageState extends State<ChatPage> {
     await chat.uploadFile(picked.single);
   }
 
+  String? _questionForAnswer(int answerIndex) {
+    for (var i = answerIndex - 1; i >= 0; i--) {
+      if (chat.messages[i].isUser) return chat.messages[i].content;
+    }
+    return null;
+  }
+
+  Future<void> _teachDiya(String question, ChatMessage message) async {
+    final correction = TextEditingController();
+    var selectedScope = 'auto';
+    final value = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Help Diya improve'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('What should Diya do differently?'),
+              const SizedBox(height: DiyaSpacing.s3),
+              TextField(
+                controller: correction,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 5,
+                maxLength: 1000,
+                decoration: const InputDecoration(
+                  hintText:
+                      'Example: For science answers, use two short sentences.',
+                ),
+              ),
+              const SizedBox(height: DiyaSpacing.s2),
+              DropdownButtonFormField<String>(
+                initialValue: selectedScope,
+                decoration: const InputDecoration(labelText: 'Apply this to'),
+                items: const [
+                  DropdownMenuItem(value: 'auto', child: Text('Auto-detect')),
+                  DropdownMenuItem(
+                    value: 'question',
+                    child: Text('This question only'),
+                  ),
+                  DropdownMenuItem(value: 'topic', child: Text('This topic')),
+                  DropdownMenuItem(value: 'global', child: Text('All answers')),
+                ],
+                onChanged: (value) =>
+                    setDialogState(() => selectedScope = value ?? 'auto'),
+              ),
+              const SizedBox(height: DiyaSpacing.s1),
+              Text(
+                '“I prefer…” applies broadly. “For science answers…” can be auto-detected as topic-specific. You can review or remove saved items in Things Diya remembers.',
+                style: Theme.of(dialogContext).textTheme.bodySmall,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, {
+                'correction': correction.text.trim(),
+                'scope': selectedScope,
+              }),
+              child: const Text('Save feedback'),
+            ),
+          ],
+        ),
+      ),
+    );
+    correction.dispose();
+    final correctionText = value?['correction'] ?? '';
+    if (correctionText.isEmpty) return;
+    final scope = value?['scope'] ?? 'auto';
+    final saved = await chat.saveCorrection(
+      message: message,
+      question: question,
+      correction: correctionText,
+      scope: scope,
+    );
+    if (saved && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Saved with that scope. Review or remove it in Things Diya remembers.',
+            ),
+          ),
+        );
+    }
+  }
+
+  Future<void> _markHelpful(String question, ChatMessage message) async {
+    final saved = await chat.saveHelpfulFeedback(
+      message: message,
+      question: question,
+    );
+    if (saved && mounted) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Thanks. Diya will learn from this answer style.'),
+          ),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -150,21 +315,23 @@ class _ChatPageState extends State<ChatPage> {
           compact: widget.compact,
         ),
         Expanded(
-          child: chat.messages.isEmpty
-              ? WelcomeView(
-                  onPrompt: _usePrompt,
-                  onAttach: _attach,
-                  voiceReady: chat.sttReady || chat.ttsReady,
-                )
-              : _messageList(),
+          child: Stack(
+            children: [
+              const Positioned.fill(child: MeshBackdrop()),
+              chat.messages.isEmpty
+                  ? WelcomeView(
+                      onPrompt: _usePrompt,
+                      onAttach: _attach,
+                      voiceReady: chat.sttReady || chat.ttsReady,
+                    )
+                  : _messageList(),
+            ],
+          ),
         ),
         if (chat.error != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: DiyaSpacing.s4),
-            child: ErrorNote(
-              message: chat.error!,
-              onDismiss: chat.clearError,
-            ),
+            child: ErrorNote(message: chat.error!, onDismiss: chat.clearError),
           ),
         ComposerBar(
           controller: _composer,
@@ -173,11 +340,28 @@ class _ChatPageState extends State<ChatPage> {
           recording: voice.recording,
           recordingSeconds: voice.recordingSeconds,
           deepThink: chat.deepThink,
+          deepThinkAvailable: chat.deepThinkReady,
           sttReady: chat.sttReady,
+          ttsReady: chat.ttsReady,
+          voiceConversation: _voiceConversation,
+          voiceLanguage: _voiceLanguage,
+          supportedVoiceLanguages: chat.sttLanguages,
+          voiceAutoDetect: chat.sttAutoDetect,
+          defaultVoiceLanguage: chat.sttDefaultLanguage,
           onSend: _send,
           onStop: chat.stop,
           onAttach: _attach,
-          onMicPressed: voice.toggleRecording,
+          onMicPressed: (language) => voice.toggleRecording(language: language),
+          onVoiceLanguageChanged: (language) => setState(() {
+            _voiceLanguage = language;
+          }),
+          onVoiceConversationChanged: (value) {
+            if (value) {
+              _openVoiceConversation();
+            } else {
+              setState(() => _voiceConversation = false);
+            }
+          },
           onDeepThinkChanged: chat.setDeepThink,
         ),
       ],
@@ -203,12 +387,23 @@ class _ChatPageState extends State<ChatPage> {
         }
         final message = chat.messages[index];
         final speakId = 'm$index';
+        final question = message.isUser ? null : _questionForAnswer(index);
         return MessageBubble(
           message: message,
           speakId: speakId,
           ttsReady: chat.ttsReady,
           speaking: voice.speaking && voice.playingId == speakId,
-          onSpeak: () => voice.toggleSpeak(speakId, message.content),
+          onSpeak: () => voice.toggleSpeak(
+            speakId,
+            message.content,
+            language: _speechOutputLanguage,
+          ),
+          onImprove: question == null
+              ? null
+              : () => _teachDiya(question, message),
+          onHelpful: question == null
+              ? null
+              : () => _markHelpful(question, message),
         );
       },
     );

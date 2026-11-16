@@ -28,7 +28,7 @@ def test_low_autonomy_never_executes_even_when_approval_is_claimed(level):
 
 
 def test_consequential_action_needs_supervision_and_approval():
-    assert not AutonomyLevel.ROUTINE.permits(consequential=True, user_approved=True)
+    assert AutonomyLevel.ROUTINE.permits(consequential=True, user_approved=True)
     assert not AutonomyLevel.SUPERVISED.permits(consequential=True)
     assert AutonomyLevel.SUPERVISED.permits(consequential=True, user_approved=True)
 
@@ -37,8 +37,11 @@ def test_completion_requires_verification_and_terminal_states_cannot_resume():
     task = build_task()
     task.transition(TaskStatus.RUNNING)
     task.record_step("health_check")
-    with pytest.raises(ValueError, match="verification evidence"):
+    with pytest.raises(ValueError, match="verified agent execution"):
         task.transition(TaskStatus.COMPLETED)
+    task.execution_plan = ({"step_id": "health_check"},)
+    task.step_statuses["health_check"] = "verified"
+    task.step_verification["health_check"] = {"output_sha256": "a" * 64}
     task.transition(TaskStatus.COMPLETED, verification_evidence=("health endpoint returned 200",))
     with pytest.raises(InvalidTransition):
         task.transition(TaskStatus.RUNNING)
@@ -65,9 +68,11 @@ def test_steps_must_be_planned_and_cannot_repeat():
 def test_json_ledger_persists_state_and_metadata_only_events(tmp_path):
     path = tmp_path / "tasks.json"
     ledger = CaretakerLedger(path)
-    task = ledger.create_task(build_task(objective="private task text"))
+    task = ledger.create_task(build_task(objective="private task text", execution_plan=(
+        {"step_id": "health_check", "tool_name": "health.read", "arguments": {}},)))
     ledger.transition(task.task_id, TaskStatus.RUNNING)
-    ledger.record_step(task.task_id, "health_check")
+    ledger.record_step_status(task.task_id, "health_check", "verified",
+        verification={"output_sha256": "b" * 64, "evidence": ["schema_valid", "non_empty"]})
     ledger.transition(
         task.task_id,
         TaskStatus.COMPLETED,
@@ -79,7 +84,7 @@ def test_json_ledger_persists_state_and_metadata_only_events(tmp_path):
     assert saved_task.status is TaskStatus.COMPLETED
     assert saved_task.verification_evidence == ("verified locally",)
     assert [event.event for event in restored.events] == [
-        "task_created", "status:running", "step_recorded", "status:completed"
+        "task_created", "status:running", "step:verified", "status:completed"
     ]
     assert "private task text" not in path.read_text(encoding="utf-8").split('"events"')[1]
 

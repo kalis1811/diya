@@ -14,6 +14,8 @@ class ChatMessage {
     List<Map<String, dynamic>>? sources,
     this.streaming = false,
     this.timing = const {},
+    this.correctionSaved = false,
+    this.helpfulFeedbackSaved = false,
   }) : sources = sources ?? [];
 
   final String role;
@@ -21,6 +23,8 @@ class ChatMessage {
   List<Map<String, dynamic>> sources;
   bool streaming;
   Map<String, dynamic> timing;
+  bool correctionSaved;
+  bool helpfulFeedbackSaved;
 
   bool get isUser => role == 'user';
 }
@@ -44,6 +48,7 @@ class ChatController extends ChangeNotifier {
   bool connecting = false;
   bool busy = false;
   bool deepThink = false;
+  bool _claimingWebTrainingPrompt = false;
 
   /// Bumped whenever the message list should scroll down (new content).
   int scrollTick = 0;
@@ -56,6 +61,15 @@ class ChatController extends ChangeNotifier {
       (health?['storage']?.toString() ?? '').startsWith('MongoDB connected');
   bool get ttsReady => health?['voice']?['tts'] == 'ready';
   bool get sttReady => health?['voice']?['stt'] == 'ready';
+  List<String> get sttLanguages =>
+      (health?['voice']?['languages'] as List? ?? const ['en'])
+          .map((language) => language.toString())
+          .toList();
+  bool get sttAutoDetect =>
+      health?['voice']?['auto_language_detection'] == true;
+  String get sttDefaultLanguage =>
+      health?['voice']?['default_language']?.toString() ?? 'en';
+  bool get deepThinkReady => health?['thinking']?['available'] == true;
   String get model => health?['model']?.toString() ?? '';
   int get indexedChunks => health?['indexed_chunks'] as int? ?? 0;
 
@@ -106,8 +120,33 @@ class ChatController extends ChangeNotifier {
     try {
       health = await client.get('/health');
       notifyListeners();
+      await _claimWebTrainingPrompt(client);
     } on DiyaApiException {
       // A transient health failure must not tear down the chat surface.
+    }
+  }
+
+  Future<void> _claimWebTrainingPrompt(DiyaApiClient client) async {
+    final learning = health?['web_learning'] as Map?;
+    if (_claimingWebTrainingPrompt ||
+        learning?['threshold_reached'] != true ||
+        learning?['training_prompted'] == true) {
+      return;
+    }
+    _claimingWebTrainingPrompt = true;
+    try {
+      final result = await client.post('/web-learning/training-prompt', {});
+      final prompt = result['prompt']?.toString();
+      if (prompt != null && prompt.isNotEmpty) {
+        messages.add(ChatMessage(role: 'assistant', content: prompt));
+        scrollTick++;
+        health = await client.get('/health');
+        notifyListeners();
+      }
+    } on DiyaApiException {
+      // A threshold reminder can be retried on the next health refresh.
+    } finally {
+      _claimingWebTrainingPrompt = false;
     }
   }
 
@@ -149,7 +188,9 @@ class ChatController extends ChangeNotifier {
   Future<void> openConversation(String id) async {
     if (busy || _api == null) return;
     try {
-      final result = await _api!.get('/conversations/${Uri.encodeComponent(id)}');
+      final result = await _api!.get(
+        '/conversations/${Uri.encodeComponent(id)}',
+      );
       conversationId = id;
       messages = (result['messages'] as List? ?? [])
           .whereType<Map>()
@@ -187,6 +228,61 @@ class ChatController extends ChangeNotifier {
     }
   }
 
+  Future<bool> saveCorrection({
+    required ChatMessage message,
+    required String question,
+    required String correction,
+    String scope = 'auto',
+  }) async {
+    final client = _api;
+    if (client == null || correction.trim().isEmpty) return false;
+    try {
+      await client.submitFeedback(
+        question: question,
+        correction: correction.trim(),
+        scope: scope,
+      );
+      message.correctionSaved = true;
+      notifyListeners();
+      return true;
+    } on DiyaApiException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      error = 'Could not save that correction. Please try again.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> saveHelpfulFeedback({
+    required ChatMessage message,
+    required String question,
+  }) async {
+    final client = _api;
+    if (client == null || message.content.trim().isEmpty) return false;
+    try {
+      await client.submitHelpfulFeedback(
+        question: question,
+        answer: message.content.length > 1000
+            ? message.content.substring(0, 1000)
+            : message.content,
+      );
+      message.helpfulFeedbackSaved = true;
+      notifyListeners();
+      return true;
+    } on DiyaApiException catch (e) {
+      error = e.message;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      error = 'Could not save that feedback. Please try again.';
+      notifyListeners();
+      return false;
+    }
+  }
+
   void setDeepThink(bool value) {
     deepThink = value;
     notifyListeners();
@@ -209,7 +305,11 @@ class ChatController extends ChangeNotifier {
     messages.add(ChatMessage(role: 'user', content: text));
     busy = true;
     error = null;
-    _streamingMessage = ChatMessage(role: 'assistant', content: '', streaming: true);
+    _streamingMessage = ChatMessage(
+      role: 'assistant',
+      content: '',
+      streaming: true,
+    );
     messages.add(_streamingMessage!);
     _lastFlush = DateTime.now();
     scrollTick++;
@@ -220,7 +320,11 @@ class ChatController extends ChangeNotifier {
       deepThink: deepThink,
       conversationId: mongoReady ? conversationId : null,
     );
-    _querySub = stream.listen(_onEvent, onError: _onStreamError, onDone: _onStreamDone);
+    _querySub = stream.listen(
+      _onEvent,
+      onError: _onStreamError,
+      onDone: _onStreamDone,
+    );
   }
 
   /// Stops the in-flight answer early; the partial text stays visible.
@@ -288,6 +392,10 @@ class ChatController extends ChangeNotifier {
       _flushDeltas(force: true);
       final message = _streamingMessage;
       if (message != null) {
+        if (message.content.trim().isEmpty) {
+          messages.remove(message);
+          error = 'Diya returned an empty answer. Please try again.';
+        }
         message.streaming = false;
         message.sources = event.sources;
         message.timing = event.timing;
@@ -305,13 +413,19 @@ class ChatController extends ChangeNotifier {
   }
 
   void _onStreamError(Object e) {
-    _finishWithError(e is DiyaApiException ? e.message : 'The stream failed: $e');
+    _finishWithError(
+      e is DiyaApiException ? e.message : 'The stream failed: $e',
+    );
   }
 
   void _onStreamDone() {
     if (!busy) return;
     busy = false;
     _flushDeltas(force: true);
+    if (_streamingMessage?.content.trim().isEmpty ?? false) {
+      messages.remove(_streamingMessage);
+      error = 'Diya returned an empty answer. Please try again.';
+    }
     _streamingMessage?.streaming = false;
     _streamingMessage = null;
     notifyListeners();
@@ -320,6 +434,9 @@ class ChatController extends ChangeNotifier {
   void _finishWithError(String message) {
     busy = false;
     _flushDeltas(force: true);
+    if (_streamingMessage?.content.trim().isEmpty ?? false) {
+      messages.remove(_streamingMessage);
+    }
     _streamingMessage?.streaming = false;
     _streamingMessage = null;
     _querySub = null;

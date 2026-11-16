@@ -25,6 +25,10 @@ class DiyaColors {
     required this.danger,
     required this.dangerBg,
     required this.navBg,
+    required this.navText,
+    required this.navTextMuted,
+    required this.navTeal,
+    required this.mesh,
   });
 
   final Color canvas;
@@ -48,52 +52,70 @@ class DiyaColors {
   final Color dangerBg;
   final Color navBg;
 
-  /// A quiet, warm night palette with enough separation for long chat sessions.
+  /// Text on the always-dark navigation panel and connect hero.
+  final Color navText;
+  final Color navTextMuted;
+
+  /// Accent that stays legible on the always-dark navigation panel.
+  final Color navTeal;
+
+  /// Hairline color for the decorative constellation backdrop.
+  final Color mesh;
+
+  /// Ember night: espresso canvas, cream type, one amber accent, sage support.
   static const DiyaColors dark = DiyaColors._(
-    canvas: Color(0xFF121714),
-    surface: Color(0xFF1A211D),
-    surfaceHigh: Color(0xFF242D27),
-    border: Color(0xFF303B34),
-    text: Color(0xFFF1F0E8),
-    muted: Color(0xFFB2B8AE),
-    faint: Color(0xFF858F84),
-    accent: Color(0xFFE8AA55),
-    accentBright: Color(0xFFFFD28A),
+    canvas: Color(0xFF14110C),
+    surface: Color(0xFF1D1913),
+    surfaceHigh: Color(0xFF292319),
+    border: Color(0xFF3A3225),
+    text: Color(0xFFF4EFE3),
+    muted: Color(0xFFBDB4A2),
+    faint: Color(0xFF97907D),
+    accent: Color(0xFFF0A94E),
+    accentBright: Color(0xFFFFC97E),
     onAccent: Color(0xFF2A1B04),
-    accentSoft: Color(0xFF352A1B),
-    teal: Color(0xFF83C4A8),
-    tealSoft: Color(0xFF20362D),
-    bubbleUser: Color(0xFF2B3931),
-    codeBg: Color(0xFF151A17),
-    success: Color(0xFF83C4A8),
-    warning: Color(0xFFE2B966),
-    danger: Color(0xFFE88B75),
-    dangerBg: Color(0xFF39221D),
-    navBg: Color(0xFF171E1A),
+    accentSoft: Color(0xFF3A2C18),
+    teal: Color(0xFF8FBF9F),
+    tealSoft: Color(0xFF24301F),
+    bubbleUser: Color(0xFF332C20),
+    codeBg: Color(0xFF171410),
+    success: Color(0xFF8FBF9F),
+    warning: Color(0xFFE8C168),
+    danger: Color(0xFFE89078),
+    dangerBg: Color(0xFF3A241C),
+    navBg: Color(0xFF100E0A),
+    navText: Color(0xFFF4EFE3),
+    navTextMuted: Color(0xFFA79E8C),
+    navTeal: Color(0xFFA8D3B4),
+    mesh: Color(0xFF9DB3CE),
   );
 
-  /// Daylight variant of the same identity.
+  /// Daylight companion of the same ember identity.
   static const DiyaColors light = DiyaColors._(
-    canvas: Color(0xFFF6F4EF),
-    surface: Color(0xFFFFFEFB),
-    surfaceHigh: Color(0xFFF0EEE7),
-    border: Color(0xFFE5E0D5),
-    text: Color(0xFF29342E),
-    muted: Color(0xFF6E796F),
-    faint: Color(0xFF92998F),
-    accent: Color(0xFFC9822D),
-    accentBright: Color(0xFFE8AA55),
+    canvas: Color(0xFFF7F3EA),
+    surface: Color(0xFFFFFDF7),
+    surfaceHigh: Color(0xFFF0EBDF),
+    border: Color(0xFFE4DCCC),
+    text: Color(0xFF241F18),
+    muted: Color(0xFF6B6355),
+    faint: Color(0xFF8C8474),
+    accent: Color(0xFFB0641F),
+    accentBright: Color(0xFFD08A3C),
     onAccent: Color(0xFFFFFFFF),
-    accentSoft: Color(0xFFFBF1DF),
-    teal: Color(0xFF34785C),
-    tealSoft: Color(0xFFE4EFE7),
-    bubbleUser: Color(0xFFE8EEE6),
-    codeBg: Color(0xFFF2F0E9),
-    success: Color(0xFF34785C),
-    warning: Color(0xFFB98A2E),
-    danger: Color(0xFFB3563F),
-    dangerBg: Color(0xFFFDF0EC),
-    navBg: Color(0xFF263A30),
+    accentSoft: Color(0xFFF7E9D5),
+    teal: Color(0xFF3C6B50),
+    tealSoft: Color(0xFFE3EDE2),
+    bubbleUser: Color(0xFFECE6D8),
+    codeBg: Color(0xFFF3EEE3),
+    success: Color(0xFF3C6B50),
+    warning: Color(0xFF9A6E1C),
+    danger: Color(0xFFA8503A),
+    dangerBg: Color(0xFFFBEDE8),
+    navBg: Color(0xFF221E16),
+    navText: Color(0xFFF4EFE3),
+    navTextMuted: Color(0xFFB9AF9B),
+    navTeal: Color(0xFFA8D3B4),
+    mesh: Color(0xFF5F7284),
   );
 }
 
@@ -121,11 +143,7 @@ abstract final class DiyaSpacing {
 /// Inherited access point so widgets read `DiyaTokens.of(context).<token>`
 /// without threading palette objects through every constructor.
 class DiyaTokens extends InheritedWidget {
-  const DiyaTokens({
-    required this.brightness,
-    required super.child,
-    super.key,
-  });
+  const DiyaTokens({required this.brightness, required super.child, super.key});
 
   final Brightness brightness;
 

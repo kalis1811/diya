@@ -37,14 +37,32 @@ are not implemented by this task ledger. Completion evidence is supplied by the
 authenticated caller; Diya does not independently validate it until a verified
 tool execution layer is added.
 
+## Shopping handoff
+
+Explicit shopping requests for Amazon.in, Blinkit, or Flipkart open an
+allow-listed product search URL in the default browser. This is a handoff for
+the owner to choose an exact item and review the current price, delivery
+address, and total. It does not add items to the cart, place an order, or submit
+payment. There is no direct checkout integration in this app.
+
 ## Reminder and decision rules
 
-The Reminders view lets the owner schedule a one-time prompt. Diya's visible app
-polls `GET /caretaker/nudges` every 30 seconds while the page is open and visible.
-The API claims due prompts in the local task ledger, so a reminder is delivered
-once even across a restart. Keep the app open to see prompts near their
-scheduled time; there is no operating-system notification service or background
-delivery when the browser is closed.
+The web and Flutter clients can create and manage one-time reminders. The web
+client polls `GET /caretaker/nudges` every 30 seconds while its page is open and
+visible. The Windows Flutter client schedules a native Windows toast for each
+saved reminder, so Windows can deliver it while the Flutter window is closed.
+The Diya API must remain running to sync reminders added from another client;
+reminders created in Flutter are also handed to the Windows notification
+scheduler directly. Windows notification settings can suppress toast display.
+The API still claims web nudges once in the task ledger.
+
+Chat accepts direct one-time requests such as “Remind me to take my medicine
+tomorrow at 9 AM” and “Remind me to call Sam in 30 minutes.” If the action or
+time is missing, Diya asks a follow-up instead of creating a guessed reminder.
+Chat-created reminders use the same task ledger and Windows notification path.
+The API must be running when the Flutter client syncs a chat-created reminder.
+Chat reminders currently support relative minutes, hours, and days, plus today
+or tomorrow with an explicit AM/PM clock time.
 
 The decision order is deterministic and explainable:
 
@@ -57,3 +75,8 @@ Each prompt includes its trigger and a short reason. The LLM does not invent
 reminders or decide to interrupt the owner, and these prompts never execute
 task steps. Times from the web form are converted to UTC before storage. API
 clients must send ISO-8601 timestamps with a timezone offset.
+# Agent task execution
+
+Phase 3 adds the authenticated `/tasks/plan`, `/tasks/{task_id}/approvals`, `/approve`, `/execute`, `/status`, and `/cancel` workflow. Model output is treated as a proposal; the server validates every step and derives permissions from the tool registry. A caller-supplied boolean cannot approve a generic action.
+
+Agent tasks only reach `completed` after each saved step has a verified state and persisted output digest. For lifecycle and retry behavior see [the Phase 3 lifecycle](AGENT_EXECUTION_LIFECYCLE.md) and [permission model](AGENT_PERMISSION_MODEL.md).

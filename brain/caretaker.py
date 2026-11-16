@@ -17,16 +17,25 @@ class AutonomyLevel(IntEnum):
     SUPERVISED = 3
 
     def permits(self, *, consequential: bool = False, user_approved: bool = False) -> bool:
-        """Check an action against a level set by trusted application config."""
+        """General level check; tool-specific low-risk access is enforced separately."""
+        if self <= AutonomyLevel.RECOMMEND:
+            return False
         if consequential:
-            return self is AutonomyLevel.SUPERVISED and user_approved
-        return self >= AutonomyLevel.ROUTINE
+            return user_approved
+        if self is AutonomyLevel.ROUTINE:
+            return user_approved
+        return True
 
 
 class TaskStatus(str, Enum):
     PENDING = "pending"
+    PLANNING = "planning"
     RUNNING = "running"
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
+    EXECUTING = "executing"
+    VERIFYING = "verifying"
     COMPLETED = "completed"
+    PARTIALLY_COMPLETED = "partially_completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
     APPROVAL_REQUIRED = "approval_required"
@@ -42,6 +51,15 @@ class Task:
     scope: str
     planned_steps: tuple[str, ...]
     autonomy: AutonomyLevel
+    owner_id: str = "admin"
+    execution_plan: tuple[dict, ...] = ()
+    plan_complexity: int = 1
+    plan_risk: str = "low"
+    missing_information: tuple[str, ...] = ()
+    approved_actions: dict[str, str] = field(default_factory=dict)
+    step_statuses: dict[str, str] = field(default_factory=dict)
+    step_verification: dict[str, dict] = field(default_factory=dict)
+    execution_log: list[dict] = field(default_factory=list)
     max_steps: int = 10
     task_id: str = field(default_factory=lambda: str(uuid4()))
     status: TaskStatus = TaskStatus.PENDING
@@ -57,11 +75,24 @@ class Task:
         self.autonomy = AutonomyLevel(self.autonomy)
         self.objective = self.objective.strip()
         self.scope = self.scope.strip()
+        self.owner_id = self.owner_id.strip()
         self.planned_steps = tuple(step.strip() for step in self.planned_steps)
+        self.execution_plan = tuple(dict(step) for step in self.execution_plan)
+        self.missing_information = tuple(self.missing_information)
+        self.approved_actions = dict(self.approved_actions)
+        self.step_statuses = dict(self.step_statuses)
+        self.step_verification = {key: dict(value) for key, value in self.step_verification.items()}
+        self.execution_log = [dict(event) for event in self.execution_log][-500:]
         if not self.objective:
             raise ValueError("objective must not be empty")
         if not self.scope:
             raise ValueError("scope must not be empty")
+        if not self.owner_id:
+            raise ValueError("owner_id must not be empty")
+        if not 1 <= self.plan_complexity <= 5:
+            raise ValueError("plan_complexity must be between 1 and 5")
+        if self.plan_risk not in {"low", "medium", "high"}:
+            raise ValueError("plan_risk must be low, medium, or high")
         if not 1 <= self.max_steps <= 50:
             raise ValueError("max_steps must be between 1 and 50")
         if len(self.planned_steps) > self.max_steps:
@@ -70,6 +101,13 @@ class Task:
             raise ValueError("planned step identifiers must not be empty")
         if len(set(self.planned_steps)) != len(self.planned_steps):
             raise ValueError("planned step identifiers must be unique")
+        if self.execution_plan:
+            ids = tuple(step.get("step_id", "").strip() for step in self.execution_plan)
+            if ids != self.planned_steps:
+                raise ValueError("typed execution plan must match planned step identifiers in order")
+            for step in self.execution_plan:
+                if not step.get("tool_name") or not isinstance(step.get("arguments", {}), dict):
+                    raise ValueError("each execution plan step needs a tool and object arguments")
         self.due_at = _normalize_time(self.due_at, "due_at")
         self.remind_at = _normalize_time(self.remind_at, "remind_at")
         self.last_nudged_at = _normalize_time(self.last_nudged_at, "last_nudged_at")
@@ -82,14 +120,26 @@ class Task:
         verification_evidence: tuple[str, ...] = (),
     ) -> None:
         allowed = {
-            TaskStatus.PENDING: {TaskStatus.RUNNING, TaskStatus.APPROVAL_REQUIRED, TaskStatus.CANCELLED},
+            TaskStatus.PENDING: {TaskStatus.PLANNING, TaskStatus.RUNNING, TaskStatus.EXECUTING,
+                                 TaskStatus.WAITING_FOR_APPROVAL, TaskStatus.APPROVAL_REQUIRED,
+                                 TaskStatus.CANCELLED},
+            TaskStatus.PLANNING: {TaskStatus.PENDING, TaskStatus.FAILED, TaskStatus.CANCELLED},
             TaskStatus.RUNNING: {
                 TaskStatus.COMPLETED, TaskStatus.FAILED,
                 TaskStatus.CANCELLED, TaskStatus.APPROVAL_REQUIRED,
+                TaskStatus.WAITING_FOR_APPROVAL, TaskStatus.EXECUTING, TaskStatus.VERIFYING,
             },
             TaskStatus.APPROVAL_REQUIRED: {TaskStatus.RUNNING, TaskStatus.CANCELLED},
+            TaskStatus.WAITING_FOR_APPROVAL: {TaskStatus.EXECUTING, TaskStatus.CANCELLED},
+            TaskStatus.EXECUTING: {TaskStatus.VERIFYING, TaskStatus.WAITING_FOR_APPROVAL,
+                                   TaskStatus.FAILED, TaskStatus.CANCELLED,
+                                   TaskStatus.PARTIALLY_COMPLETED},
+            TaskStatus.VERIFYING: {TaskStatus.COMPLETED, TaskStatus.PARTIALLY_COMPLETED,
+                                   TaskStatus.FAILED, TaskStatus.CANCELLED},
+            TaskStatus.PARTIALLY_COMPLETED: {TaskStatus.PLANNING, TaskStatus.EXECUTING,
+                                             TaskStatus.CANCELLED, TaskStatus.FAILED},
             TaskStatus.COMPLETED: set(),
-            TaskStatus.FAILED: set(),
+            TaskStatus.FAILED: {TaskStatus.PLANNING, TaskStatus.EXECUTING, TaskStatus.CANCELLED},
             TaskStatus.CANCELLED: set(),
         }
         if target not in allowed[self.status]:
@@ -97,17 +147,23 @@ class Task:
         if self.status == TaskStatus.APPROVAL_REQUIRED and target == TaskStatus.RUNNING and not user_approved:
             raise PermissionError("explicit user approval is required to resume this task")
         evidence = tuple(item.strip() for item in verification_evidence if item.strip())
-        if target == TaskStatus.COMPLETED and not set(self.planned_steps).issubset(self.completed_steps):
-            raise ValueError("all planned steps must be recorded before completion")
-        if target == TaskStatus.COMPLETED and not evidence:
-            raise ValueError("completion requires verification evidence")
+        if target == TaskStatus.COMPLETED:
+            if not self.execution_plan or not self.planned_steps:
+                raise ValueError("only a verified agent execution can complete a task")
+            if any(self.step_statuses.get(step_id) != "verified" for step_id in self.planned_steps):
+                raise ValueError("every planned action must have verified execution evidence")
+            if any(not self.step_verification.get(step_id, {}).get("output_sha256")
+                   for step_id in self.planned_steps):
+                raise ValueError("verified actions must include output evidence digests")
+            if not set(self.planned_steps).issubset(self.completed_steps) or not evidence:
+                raise ValueError("all planned steps must be verified before completion")
         self.status = target
         if target == TaskStatus.COMPLETED:
             self.verification_evidence = evidence
         self.updated_at = _now()
 
     def record_step(self, step_id: str) -> None:
-        if self.status != TaskStatus.RUNNING:
+        if self.status not in {TaskStatus.RUNNING, TaskStatus.EXECUTING}:
             raise InvalidTransition("steps can only be recorded while a task is running")
         if step_id not in self.planned_steps:
             raise ValueError("step_id is not part of this task plan")
@@ -126,6 +182,7 @@ class AuditEvent:
     status: TaskStatus
     timestamp: str
     step_id: str | None = None
+    detail: dict = field(default_factory=dict)
 
 
 class CaretakerLedger:
@@ -220,6 +277,104 @@ class CaretakerLedger:
             self._record(task, "step_recorded", step_id)
             self._save_or_restore(task_id, task_before, events_before)
 
+    def set_execution_plan(self, task_id: str, plan: tuple[dict, ...], *,
+                           complexity: int = 1, risk: str = "low",
+                           missing_information: tuple[str, ...] = ()) -> None:
+        with self._lock:
+            task = self.get_task(task_id)
+            before = _task_from_dict(_task_to_dict(task))
+            events_before = self._events.copy()
+            ids = tuple(step.get("step_id", "").strip() for step in plan)
+            task.execution_plan = tuple(dict(step) for step in plan)
+            task.planned_steps = ids
+            task.plan_complexity = complexity
+            task.plan_risk = risk
+            task.missing_information = tuple(missing_information)
+            task.max_steps = max(task.max_steps, len(ids))
+            task.__post_init__()
+            self._record(task, "plan_persisted")
+            self._save_or_restore(task_id, before, events_before)
+
+    def begin_replan(self, task_id: str, new_scope: str) -> Task:
+        """Start a recovery plan after callers prove all old tools are safe to repeat."""
+        with self._lock:
+            task = self.get_task(task_id)
+            if task.status not in {TaskStatus.FAILED, TaskStatus.PARTIALLY_COMPLETED}:
+                raise InvalidTransition("only failed or partial tasks can be replanned")
+            before = _task_from_dict(_task_to_dict(task))
+            events_before = self._events.copy()
+            task.transition(TaskStatus.PLANNING)
+            task.scope = new_scope.strip()
+            task.execution_plan = ()
+            task.planned_steps = ()
+            task.approved_actions.clear()
+            task.step_statuses.clear()
+            task.step_verification.clear()
+            task.completed_steps.clear()
+            task.verification_evidence = ()
+            task.updated_at = _now()
+            self._record(task, "replan_started")
+            self._save_or_restore(task_id, before, events_before)
+            return task
+
+    def record_event(self, task_id: str, event: str, *, step_id: str | None = None,
+                     detail: dict | None = None) -> None:
+        """Persist bounded audit metadata; callers must not include prompts or tool data."""
+        with self._lock:
+            task = self.get_task(task_id)
+            task_before = _task_from_dict(_task_to_dict(task))
+            events_before = self._events.copy()
+            safe_detail = dict(detail or {})
+            if len(json.dumps(safe_detail, default=str)) > 1000:
+                raise ValueError("audit event detail exceeds 1000 characters")
+            self._record(task, event, step_id, safe_detail)
+            self._save_or_restore(task_id, task_before, events_before)
+
+    def approve_action(self, task_id: str, step_id: str, digest: str,
+                       owner_id: str) -> None:
+        with self._lock:
+            task = self.get_task(task_id)
+            task_before = _task_from_dict(_task_to_dict(task))
+            events_before = self._events.copy()
+            task.approved_actions[step_id] = digest
+            task.updated_at = _now()
+            self._record(task, "approval_granted", step_id,
+                         {"owner_id": owner_id, "approval_digest": digest})
+            self._save_or_restore(task_id, task_before, events_before)
+
+    def record_step_status(self, task_id: str, step_id: str, state: str,
+                           *, verification: dict | None = None,
+                           duration_ms: int = 0, attempts: int = 1,
+                           error_type: str | None = None) -> None:
+        states = {"executing", "verified", "partially_verified", "unverified", "failed", "cancelled"}
+        if state not in states:
+            raise ValueError("unsupported subtask result state")
+        if duration_ms < 0 or attempts < 0:
+            raise ValueError("duration and attempts cannot be negative")
+        with self._lock:
+            task = self.get_task(task_id)
+            if step_id not in task.planned_steps:
+                raise ValueError("step_id is not part of this task plan")
+            task_before = _task_from_dict(_task_to_dict(task))
+            events_before = self._events.copy()
+            task.step_statuses[step_id] = state
+            if verification is not None:
+                safe = dict(verification)
+                if len(json.dumps(safe, ensure_ascii=False, default=str)) > 1500:
+                    raise ValueError("verification record exceeds 1500 characters")
+                task.step_verification[step_id] = safe
+            if state == "verified" and step_id not in task.completed_steps:
+                task.completed_steps.append(step_id)
+            task.updated_at = _now()
+            event = {"step_id": step_id, "state": state, "duration_ms": duration_ms,
+                     "attempts": attempts, "error_type": error_type}
+            task.execution_log.append(event)
+            task.execution_log = task.execution_log[-500:]
+            self._record(task, f"step:{state}", step_id,
+                         {"duration_ms": duration_ms, "attempts": attempts,
+                          "error_type": error_type})
+            self._save_or_restore(task_id, task_before, events_before)
+
     def claim_due_nudges(self, now: datetime | None = None) -> list[dict[str, str]]:
         """Return and persist due caretaker messages once, in explainable priority order."""
         now = now or datetime.now(timezone.utc)
@@ -310,8 +465,10 @@ class CaretakerLedger:
             self._events = events_before
             raise
 
-    def _record(self, task: Task, event: str, step_id: str | None = None) -> None:
-        self._events.append(AuditEvent(task.task_id, event, task.status, _now(), step_id))
+    def _record(self, task: Task, event: str, step_id: str | None = None,
+                detail: dict | None = None) -> None:
+        self._events.append(AuditEvent(task.task_id, event, task.status, _now(),
+                                       step_id, detail or {}))
         self._events = self._events[-self.MAX_EVENTS:]
 
     def _load(self) -> None:
@@ -326,6 +483,7 @@ class CaretakerLedger:
                 task_id=item["task_id"], event=item["event"],
                 status=TaskStatus(item["status"]), timestamp=item["timestamp"],
                 step_id=item.get("step_id"),
+                detail=item.get("detail", {}),
             ) for item in data["events"]]
             self._tasks = {task.task_id: task for task in tasks}
             if len(self._tasks) != len(tasks):
@@ -370,11 +528,20 @@ def _task_from_dict(item: dict) -> Task:
         planned_steps=tuple(item["planned_steps"]),
         autonomy=AutonomyLevel(item["autonomy"]), max_steps=item["max_steps"],
         task_id=item["task_id"], status=TaskStatus(item["status"]),
+        owner_id=item.get("owner_id", "admin"),
+        plan_complexity=item.get("plan_complexity", 1),
+        plan_risk=item.get("plan_risk", "low"),
+        missing_information=tuple(item.get("missing_information", ())),
+        approved_actions=dict(item.get("approved_actions", {})),
+        step_statuses=dict(item.get("step_statuses", {})),
+        step_verification={key: dict(value) for key, value in item.get("step_verification", {}).items()},
+        execution_log=list(item.get("execution_log", [])),
         completed_steps=list(item["completed_steps"]),
         verification_evidence=tuple(item["verification_evidence"]),
         created_at=item["created_at"], updated_at=item["updated_at"],
         due_at=item.get("due_at"), remind_at=item.get("remind_at"),
         last_nudged_at=item.get("last_nudged_at"),
+        execution_plan=tuple(item.get("execution_plan", ())),
     )
 
 

@@ -1,4 +1,5 @@
 import io
+import json
 import wave
 from pathlib import Path
 
@@ -32,15 +33,21 @@ class FakeRecognizer:
         self.rate_log = rate_log
         self._calls = 0
 
-    def AcceptWaveForm(self, data: bytes) -> bool:
+    def AcceptWaveform(self, data: bytes) -> bool:
         self.seen.append(data)
         self._calls += 1
         return self._calls == 1
 
-    def FinalResult(self) -> dict:
-        return {"text": "hello world",
-                "result": [{"word": "hello", "conf": 0.9},
-                           {"word": "world", "conf": 0.7}]}
+    def SetWords(self, enabled):
+        assert enabled is True
+
+    def Result(self) -> str:
+        return json.dumps({"text": "hello",
+                           "result": [{"word": "hello", "conf": 0.9}]})
+
+    def FinalResult(self) -> str:
+        return json.dumps({"text": "world",
+                           "result": [{"word": "world", "conf": 0.7}]})
 
 
 def fake_factory(seen, rate_log):
@@ -76,8 +83,16 @@ def test_transcribe_returns_text_and_confidence(tmp_path):
     t = eng.transcribe(wav_bytes())
     assert t.text == "hello world"
     assert t.confidence == pytest.approx(0.8)
+    assert t.language == "en"
     assert b"".join(seen) == b"\x00\x00" * 100  # mono 16-bit frames reach the recognizer
     assert rate_log[0][1] == 16000
+
+
+def test_vosk_rejects_a_language_not_supported_by_its_model(tmp_path):
+    engine = VoskEngine(make_model_dir(tmp_path),
+                        recognizer_factory=fake_factory([], []))
+    with pytest.raises(VoskError, match="supports en, not ta"):
+        engine.transcribe(wav_bytes(), language="ta-IN")
 
 
 def test_transcribe_downmixes_stereo_to_mono(tmp_path):
@@ -98,10 +113,12 @@ def test_transcribe_undecodable_wav_is_loud(tmp_path):
 
 def test_transcribe_silence_returns_empty_transcript(tmp_path):
     class Silent:
-        def AcceptWaveForm(self, data):
+        def AcceptWaveform(self, data):
             return False
+        def SetWords(self, enabled):
+            assert enabled is True
         def FinalResult(self):
-            return {"text": "", "result": []}
+            return json.dumps({"text": "", "result": []})
 
     eng = VoskEngine(make_model_dir(tmp_path),
                      recognizer_factory=lambda d, r: Silent())
@@ -125,11 +142,16 @@ def test_model_loads_lazily_exactly_once(tmp_path, monkeypatch):
         def __init__(self, model, rate):
             assert isinstance(model, FakeModel)
 
-        def AcceptWaveForm(self, data):
+        def AcceptWaveform(self, data):
             return False
+        def SetWords(self, enabled):
+            assert enabled is True
+
+        def Result(self):
+            return json.dumps({"text": "", "result": []})
 
         def FinalResult(self):
-            return {"text": "ok", "result": []}
+            return json.dumps({"text": "ok", "result": []})
 
     monkeypatch.setattr(vosk, "Model", FakeModel)
     monkeypatch.setattr(vosk, "KaldiRecognizer", FakeKaldi)
@@ -137,3 +159,27 @@ def test_model_loads_lazily_exactly_once(tmp_path, monkeypatch):
     eng.transcribe(wav_bytes())
     eng.transcribe(wav_bytes())
     assert len(model_loads) == 1
+
+
+def test_invalid_final_result_is_reported(tmp_path):
+    class InvalidResult:
+        def AcceptWaveform(self, _data):
+            return False
+        def FinalResult(self):
+            return "not-json"
+
+    engine = VoskEngine(make_model_dir(tmp_path),
+                        recognizer_factory=lambda _d, _r: InvalidResult())
+    with pytest.raises(VoskError, match="invalid final result"):
+        engine.transcribe(wav_bytes())
+
+
+def test_recognizer_runtime_failure_is_reported_as_vosk_error(tmp_path):
+    class BrokenRecognizer:
+        def AcceptWaveform(self, _data):
+            raise RuntimeError("recognizer rejected audio")
+
+    engine = VoskEngine(make_model_dir(tmp_path),
+                        recognizer_factory=lambda _d, _r: BrokenRecognizer())
+    with pytest.raises(VoskError, match="Vosk recognition failed.*recognizer rejected audio"):
+        engine.transcribe(wav_bytes())

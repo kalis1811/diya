@@ -10,6 +10,9 @@ let activeConversation = null;
 let messages = [];
 let pickedFile = null;
 let oldAudioUrl = null;
+const requestGuard = new DiyaRequestGuard.RequestGuard();
+let activeAudios = new Set();
+let voiceCapture = null;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -43,6 +46,251 @@ function storeLocal() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify({id: activeConversation, messages})); }
     catch { /* Browser storage may be disabled; the current chat still works. */ }
   }
+}
+
+function recentHistoryPayload() {
+  return messages.slice(-8)
+    .filter(item => ['user', 'assistant'].includes(item.role))
+    .map(item => ({role: item.role, content: String(item.content || '').slice(-2000)}))
+    .filter(item => item.content.trim());
+}
+
+function cancelActiveReply() {
+  requestGuard.cancel();
+  for (const audio of activeAudios) {
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+  }
+  activeAudios.clear();
+  // Keep the visible partial answer if localStorage is the active chat store.
+  storeLocal();
+}
+
+function setMicStatus(text, error = false) {
+  const status = $('#mic-status');
+  status.textContent = text;
+  status.classList.toggle('error', error);
+}
+
+function setMicButton(active) {
+  const button = $('#mic-button');
+  button.setAttribute('aria-pressed', String(active));
+  button.setAttribute('aria-label', active ? 'Stop local listening' : 'Start local listening');
+  button.title = active ? 'Stop local listening' : 'Start local listening';
+  $('#mic-label').textContent = active ? 'Listening' : 'Speak';
+}
+
+async function startVoiceCapture() {
+  const button = $('#mic-button');
+  button.disabled = true; setMicStatus('Requesting microphone access…');
+  let stream;
+  let context;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is unavailable in this browser.');
+    stream = await navigator.mediaDevices.getUserMedia({audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+    }});
+    context = new AudioContext({latencyHint: 'interactive'});
+    await context.resume();
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(2048, 1, 1);
+    const muted = context.createGain(); muted.gain.value = 0;
+    source.connect(processor); processor.connect(muted); muted.connect(context.destination);
+    const vad = health?.voice?.vad || {};
+    const vadCapture = new DiyaVoiceCapture.SpeechVad(context.sampleRate, {
+      threshold: vad.threshold ?? 0.025,
+      silenceMs: vad.silence_ms ?? 700,
+      minSpeechMs: vad.min_speech_ms ?? 350,
+      maxUtteranceSeconds: vad.max_utterance_seconds ?? 30,
+    });
+    const state = {stream, context, source, processor, muted, vadCapture, stopped: false};
+    state.submit = result => {
+      if (result.type !== 'utterance') {
+        setMicStatus('Listening locally. Speak naturally; pause to send.');
+        $('#mic-label').textContent = 'Listening'; return false;
+      }
+      setMicStatus('Transcribing locally…'); $('#mic-label').textContent = 'Thinking';
+      const wav = DiyaVoiceCapture.encodePcmWav(result.samples, context.sampleRate);
+      void sendVoiceAudio(new Blob([wav], {type: 'audio/wav'}));
+      return true;
+    };
+    processor.onaudioprocess = event => {
+      if (state.stopped) return;
+      const result = vadCapture.push(event.inputBuffer.getChannelData(0), performance.now());
+      if (result.interrupt) {
+        cancelActiveReply(); setMicStatus('I heard you. Listening for the end of your utterance…');
+        $('#mic-label').textContent = 'Recording';
+      }
+      if (result.type === 'recording' && voiceCapture) {
+        setMicStatus('Listening for the end of your utterance…');
+      }
+      if (result.type === 'utterance' || result.type === 'noise') state.submit(result);
+    };
+    voiceCapture = state;
+    setMicButton(true); button.disabled = false;
+    setMicStatus('Listening locally. Speak naturally; pause to send.');
+  } catch (error) {
+    stream?.getTracks().forEach(track => track.stop());
+    await context?.close().catch(() => {});
+    button.disabled = false; setMicButton(false); setMicStatus(error.message, true);
+  }
+}
+
+function stopVoiceCapture() {
+  const state = voiceCapture;
+  if (!state) return;
+  const submitted = state.submit(state.vadCapture.finish());
+  state.stopped = true; state.processor.onaudioprocess = null;
+  state.source.disconnect(); state.processor.disconnect(); state.muted.disconnect();
+  state.stream.getTracks().forEach(track => track.stop());
+  void state.context.close();
+  voiceCapture = null; setMicButton(false);
+  if (!submitted) setMicStatus('');
+}
+
+async function sendVoiceAudio(wav) {
+  const controller = new AbortController();
+  const requestId = requestGuard.start(controller);
+  try {
+    await ensureActiveConversation();
+    showTyping();
+    const formData = new FormData(); formData.append('file', wav, 'utterance.wav');
+    formData.append('language', $('#voice-language').value);
+    formData.append('deep_think', String($('#thinking-toggle').checked));
+    formData.append('history', JSON.stringify(recentHistoryPayload()));
+    if (health?.mongo_ready && activeConversation) formData.append('conversation_id', activeConversation);
+    const requestStartedAt = performance.now();
+    const response = await fetch('/voice/ask/stream', {method: 'POST', body: formData, signal: controller.signal});
+    $('#typing-row')?.remove();
+    if (!response.ok) {
+      const result = await response.json(); throw new Error(result.detail || 'Diya could not understand that recording.');
+    }
+    await consumeVoiceStream(response, null, null, controller.signal, requestStartedAt);
+    if (health?.mongo_ready) await refreshConversations();
+  } catch (error) {
+    $('#typing-row')?.remove();
+    if (error.name !== 'AbortError' && requestGuard.isCurrent(requestId)) {
+      controller.abort(); const row = document.createElement('div'); row.className = 'error-banner';
+      row.textContent = error.message; conversationBox.append(row); scrollBottom();
+    }
+  } finally {
+    if (requestGuard.finish(requestId)) {
+      if (voiceCapture) { setMicStatus('Listening locally. Speak naturally; pause to send.'); $('#mic-label').textContent = 'Listening'; }
+      else setMicStatus('');
+    }
+  }
+}
+
+function playVoiceSegment(base64, signal, container, onPlaybackStart = null) {
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  const url = URL.createObjectURL(new Blob([bytes], {type: 'audio/wav'}));
+  const audio = new Audio(url);
+  activeAudios.add(audio);
+  audio.addEventListener('play', () => {
+    for (const other of activeAudios) if (other !== audio) other.pause();
+  });
+  audio.addEventListener('playing', () => onPlaybackStart?.(), {once: true});
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let controlsFallback = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+      URL.revokeObjectURL(url);
+      activeAudios.delete(audio);
+    };
+    const finish = (error = null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error); else resolve();
+    };
+    const onAbort = () => {
+      audio.pause();
+      if (controlsFallback) cleanup(); else finish();
+    };
+    audio.addEventListener('ended', () => controlsFallback ? cleanup() : finish(), {once: true});
+    audio.addEventListener('error', () => controlsFallback ? cleanup() : finish(new Error('Voice playback failed.')), {once: true});
+    signal.addEventListener('abort', onAbort, {once: true});
+    if (signal.aborted) onAbort();
+    else audio.play().catch(error => {
+      if (error.name === 'NotAllowedError' && !signal.aborted) {
+        controlsFallback = true; settled = true; audio.controls = true;
+        audio.className = 'message-audio'; container.append(audio); resolve();
+      } else finish(error);
+    });
+  });
+}
+
+async function consumeVoiceStream(response, item, row, signal, requestStartedAt = performance.now()) {
+  if (!response.body) throw new Error('This browser does not support streamed voice replies.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let firstPlaybackRecorded = false;
+  const updateText = () => { if (item && row) row.querySelector('.message-text').innerHTML = readableMarkdown(item.content); scrollBottom(); };
+  const handleFrame = async (frame) => {
+    const line = frame.split(/\r?\n/).find(value => value.startsWith('data: '));
+    if (!line) return;
+    const event = JSON.parse(line.slice(6));
+    if (event.type === 'transcript') {
+      $('#typing-row')?.remove();
+      if (!item) {
+        pushMessage('user', event.text);
+        item = {role: 'assistant', content: '', sources: [], created_at: new Date().toISOString()};
+        messages.push(item); renderMessage(item); row = conversationBox.lastElementChild;
+      }
+    } else if (event.type === 'delta') {
+      item.content += event.text || '';
+      updateText();
+    } else if (event.type === 'audio') {
+      try {
+        await playVoiceSegment(event.audio_base64, signal, row.querySelector('.message-body'), () => {
+          if (firstPlaybackRecorded) return;
+          firstPlaybackRecorded = true;
+          try {
+            performance.measure('diya.voice.time-to-first-playback', {
+              start: requestStartedAt, end: performance.now(),
+            });
+          } catch { /* Browser timing support must not interrupt playback. */ }
+        });
+      }
+      catch (error) {
+        if (signal.aborted) throw error;
+        const warning = document.createElement('div'); warning.className = 'error-banner';
+        warning.textContent = `Voice playback failed: ${error.message}`;
+        row.querySelector('.message-body').append(warning);
+      }
+    } else if (event.type === 'final') {
+      item.sources = event.sources || [];
+      if (item.sources.length) {
+        const sources = document.createElement('div'); sources.className = 'source-list';
+        for (const source of item.sources) {
+          const pill = document.createElement('span'); pill.className = 'source-pill';
+          pill.textContent = source.file || source; sources.append(pill);
+        }
+        row.querySelector('.message-body').append(sources);
+      }
+    } else if (event.type === 'error') {
+      throw new Error(event.detail || 'Diya could not finish the response.');
+    } else if (event.type === 'speech_error') {
+      const warning = document.createElement('div'); warning.className = 'error-banner';
+      warning.textContent = `Diya could not synthesize speech: ${event.detail}`;
+      row.querySelector('.message-body').append(warning);
+    }
+  };
+  while (true) {
+    const {value, done} = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), {stream: !done});
+    let boundary;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+      await handleFrame(frame);
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) await handleFrame(buffer);
+  storeLocal();
 }
 
 function scrollBottom() {
@@ -101,11 +349,52 @@ function setStatus(label, detail, kind = '') {
   $('#connection-label').textContent = label;
   $('#connection-detail').textContent = detail;
   $('#connection-dot').className = `connection-dot ${kind}`;
+  $('#mobile-connection-label').textContent = label;
+  $('#mobile-connection-dot').className = `connection-dot ${kind}`;
 }
+
+function setMobileNav(open) {
+  const nav = $('#mobile-nav');
+  const trigger = $('#mobile-menu-button');
+  nav.classList.toggle('open', open);
+  nav.inert = !open;
+  nav.setAttribute('aria-hidden', String(!open));
+  trigger.setAttribute('aria-expanded', String(open));
+  $('#mobile-nav-backdrop').hidden = !open;
+  document.body.classList.toggle('mobile-nav-open', open);
+  if (open) $('#mobile-nav-close').focus();
+  else trigger.focus();
+}
+
+$('#mobile-menu-button').addEventListener('click', () => setMobileNav(true));
+$('#mobile-nav-close').addEventListener('click', () => setMobileNav(false));
+$('#mobile-nav-backdrop').addEventListener('click', () => setMobileNav(false));
+$('#new-chat-mobile').addEventListener('click', () => {
+  setMobileNav(false);
+  $('#new-chat').click();
+});
+document.querySelectorAll('[data-mobile-action]').forEach(button => {
+  button.addEventListener('click', () => {
+    const target = document.getElementById(button.dataset.mobileAction);
+    setMobileNav(false);
+    target?.click();
+  });
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && $('#mobile-nav').classList.contains('open')) setMobileNav(false);
+});
 
 async function loadHealth() {
   try {
     const response = await fetch('/health'); health = await response.json();
+    const supportedSpeechLanguages = health.voice?.languages || [];
+    for (const option of $('#voice-language').options) {
+      option.disabled = option.value !== 'auto'
+        && !supportedSpeechLanguages.includes(option.value);
+    }
+    $('#voice-language').title = health.voice?.auto_language_detection
+      ? 'Speech recognition automatically detects English or Tamil.'
+      : `Speech recognition uses the configured ${health.voice?.default_language || 'English'} model.`;
     $('#model-name').textContent = health.model || 'Local assistant';
     $('#index-status').textContent = health.indexed_chunks ? `${health.indexed_chunks} knowledge pieces` : 'General help is ready';
     const mongoReady = health.storage?.startsWith('MongoDB connected');
@@ -117,9 +406,31 @@ async function loadHealth() {
     } else setStatus('Assistant needs attention', health.status, 'error');
     $('#voice-toggle').disabled = health.voice?.tts !== 'ready';
     if ($('#voice-toggle').disabled) $('#voice-toggle').checked = false;
+    const microphoneApiAvailable = Boolean(navigator.mediaDevices?.getUserMedia);
+    const localVoiceReady = health.voice?.stt === 'ready' && health.voice?.tts === 'ready';
+    $('#mic-button').disabled = !microphoneApiAvailable || !localVoiceReady;
+    $('#mic-button').title = !microphoneApiAvailable
+      ? 'Microphone access is unavailable in this browser.'
+      : !localVoiceReady
+        ? 'Local speech recognition and voice output are both needed for voice conversation.'
+        : 'Start local listening';
+    const thinkingToggle = $('#thinking-toggle');
+    thinkingToggle.disabled = health.thinking?.available !== true;
+    const thinkingLabel = thinkingToggle.closest('label');
+    const thinkingTitle = thinkingToggle.disabled
+      ? 'Extra thinking is not supported by this configured model.'
+      : 'Optional extra thinking; this does not guarantee a correct answer.';
+    thinkingToggle.title = thinkingTitle;
+    thinkingLabel.title = thinkingTitle;
+    thinkingLabel.style.opacity = thinkingToggle.disabled ? '.55' : '';
+    thinkingLabel.style.cursor = thinkingToggle.disabled ? 'not-allowed' : '';
+    if (thinkingToggle.disabled) thinkingToggle.checked = false;
   } catch {
     setStatus('Assistant offline', 'Start Diya, then refresh this page', 'error');
     $('#model-name').textContent = 'Not connected';
+    $('#voice-toggle').disabled = true; $('#voice-toggle').checked = false;
+    $('#mic-button').disabled = true;
+    $('#mic-button').title = 'Start Diya to check local voice readiness.';
   }
 }
 
@@ -160,9 +471,121 @@ async function loadReminders() {
   } catch (error) { status.textContent = error.message; }
 }
 
+async function loadAgentTasks() {
+  const list = $('#agent-list'); const status = $('#agent-status');
+  list.replaceChildren(); status.textContent = 'Loading agent tasks…';
+  try {
+    const response = await fetch('/tasks'); const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || 'Could not load agent tasks.');
+    const tasks = (data.tasks || []).filter(task => Array.isArray(task.execution_plan) && task.execution_plan.length);
+    status.textContent = tasks.length ? `${tasks.length} saved task plan${tasks.length === 1 ? '' : 's'}. Progress comes from verified backend execution.` : 'No agent plans yet.';
+    for (const task of tasks) {
+      const row = document.createElement('article'); row.className = 'memory-item agent-task';
+      const content = document.createElement('div'); content.className = 'agent-task-content';
+      const title = document.createElement('strong'); title.textContent = task.objective;
+      const state = document.createElement('span'); state.textContent = `Status: ${task.status} · risk: ${task.plan_risk} · complexity: ${task.plan_complexity}`;
+      const steps = document.createElement('ol');
+      for (const step of task.execution_plan) {
+        const item = document.createElement('li');
+        const stepState = task.step_statuses?.[step.step_id] || 'pending';
+        const proof = task.step_verification?.[step.step_id]?.evidence || [];
+        item.textContent = `${step.description} — ${stepState}${proof.length ? ` · ${proof.join(', ')}` : ''}${step.dependencies?.length ? ` (after ${step.dependencies.join(', ')})` : ''}`;
+        steps.append(item);
+      }
+      const logs = document.createElement('small');
+      logs.textContent = (task.execution_log || []).slice(-6).map(event =>
+        `${event.step_id || 'task'}: ${event.state || 'event'} · ${event.duration_ms ?? 0} ms · ${event.attempts ?? 0} attempt(s)${event.error_type ? ` · ${event.error_type}` : ''}`
+      ).join(' | ') || 'No execution log yet.';
+      content.append(title, state, steps, logs);
+      const actions = document.createElement('div'); actions.className = 'agent-task-actions';
+      if (['pending', 'waiting_for_approval', 'partially_completed'].includes(task.status)) {
+        const run = document.createElement('button'); run.type = 'button'; run.textContent = task.status === 'waiting_for_approval' ? 'Review and continue' : 'Run task';
+        run.addEventListener('click', () => runAgentTask(task.task_id)); actions.append(run);
+      }
+      if (['failed', 'partially_completed'].includes(task.status)) {
+        const replan = document.createElement('button'); replan.type = 'button'; replan.textContent = 'Replan safely';
+        replan.addEventListener('click', () => replanAgentTask(task.task_id)); actions.append(replan);
+      }
+      if (['planning', 'executing', 'verifying'].includes(task.status)) {
+        const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Cancel';
+        cancel.addEventListener('click', () => cancelAgentTask(task.task_id)); actions.append(cancel);
+      }
+      row.append(content, actions); list.append(row);
+    }
+  } catch (error) { status.textContent = error.message; }
+}
+
+async function runAgentTask(taskId) {
+  const status = $('#agent-status'); status.textContent = 'Checking permissions and starting…';
+  try {
+    let response = await fetch(`/tasks/${encodeURIComponent(taskId)}/execute`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    let result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Could not execute this plan.');
+    if (result.status === 'waiting_for_approval') {
+      const approvalResponse = await fetch(`/tasks/${encodeURIComponent(taskId)}/approvals`);
+      const approvals = await approvalResponse.json();
+      if (!approvalResponse.ok) throw new Error(approvals.detail || 'Could not load approval requests.');
+      for (const approval of approvals.approvals || []) {
+        const detail = `${approval.description}\nTool: ${approval.tool_name}\nPermission: ${approval.permission}\nArguments: ${JSON.stringify(approval.arguments, null, 2)}\nExpected: ${approval.expected_output}\n\nApprove this exact action?`;
+        if (!window.confirm(detail)) { status.textContent = 'Approval declined. The task is paused.'; await loadAgentTasks(); return; }
+        const approved = await fetch(`/tasks/${encodeURIComponent(taskId)}/approve`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({step_id: approval.step_id, approval_digest: approval.approval_digest}),
+        });
+        const body = await approved.json();
+        if (!approved.ok) throw new Error(body.detail || 'Approval was rejected.');
+      }
+      response = await fetch(`/tasks/${encodeURIComponent(taskId)}/execute`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+      result = await response.json();
+      if (!response.ok) throw new Error(result.detail || 'Could not continue this task.');
+    }
+    const output = JSON.stringify(result.results || []).slice(0, 1000);
+    status.textContent = `Execution result: ${result.status}. Verified output is shown as untrusted tool data: ${output}`;
+    await loadAgentTasks();
+  } catch (error) { status.textContent = error.message; }
+}
+
+async function cancelAgentTask(taskId) {
+  const status = $('#agent-status'); status.textContent = 'Requesting cancellation…';
+  try {
+    const response = await fetch(`/tasks/${encodeURIComponent(taskId)}/cancel`, {method: 'POST'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Could not cancel this task.');
+    status.textContent = `Task status: ${result.status}.`;
+    await loadAgentTasks();
+  } catch (error) { status.textContent = error.message; }
+}
+
+async function replanAgentTask(taskId) {
+  const status = $('#agent-status'); status.textContent = 'Checking whether failed work can be safely replanned…';
+  try {
+    const response = await fetch(`/tasks/${encodeURIComponent(taskId)}/replan`, {method: 'POST'});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Could not safely replan this task.');
+    status.textContent = 'New plan saved. Review it before running.';
+    await loadAgentTasks();
+  } catch (error) { status.textContent = error.message; }
+}
+
+setInterval(() => {
+  if ($('#reminder-dialog').open && document.visibilityState === 'visible') loadAgentTasks();
+}, 2500);
+
 async function checkCaretakerNudges() {
   if (document.visibilityState !== 'visible') return;
   try {
+    const healthResponse = await fetch('/health');
+    if (healthResponse.ok) {
+      const currentHealth = await healthResponse.json();
+      const webLearning = currentHealth.web_learning;
+      if (webLearning?.threshold_reached
+          && webLearning.training_prompted !== true
+          && localStorage.getItem('diya-web-training-review-prompted') !== 'yes') {
+        const indexedMB = (webLearning.indexed_unique_text_bytes / 1_000_000).toFixed(1);
+        pushMessage('assistant', `Diya has indexed ${indexedMB} MB of unique web text for retrieval, reaching the 250 MB review point. This has not changed the model. Fine-tuning directly on raw web pages is not enabled; reviewed examples and evaluation are needed to protect answer quality. Would you like to prepare a reviewed training dataset? No training will start without your approval.`);
+        localStorage.setItem('diya-web-training-review-prompted', 'yes');
+      }
+    }
     const response = await fetch('/caretaker/nudges');
     if (!response.ok) return;
     const data = await response.json();
@@ -173,11 +596,20 @@ async function checkCaretakerNudges() {
 
 function renderRecent(items) {
   const list = $('#recent-conversations'); list.replaceChildren();
+  const mobileList = $('#mobile-recent-conversations'); mobileList.replaceChildren();
   for (const item of items) {
     const button = document.createElement('button'); button.className = 'recent-chat';
     button.textContent = item.title || 'New conversation'; button.title = item.title || '';
     if (item.id === activeConversation) button.classList.add('selected');
     button.addEventListener('click', () => openConversation(item.id)); list.append(button);
+    const mobileButton = document.createElement('button'); mobileButton.className = 'recent-chat';
+    mobileButton.textContent = item.title || 'New conversation'; mobileButton.title = item.title || '';
+    if (item.id === activeConversation) mobileButton.classList.add('selected');
+    mobileButton.addEventListener('click', () => {
+      setMobileNav(false);
+      void openConversation(item.id);
+    });
+    mobileList.append(mobileButton);
   }
 }
 
@@ -194,6 +626,16 @@ async function startConversation() {
     const item = await response.json(); activeConversation = item.id;
   } else activeConversation = `local-${Date.now()}`;
   clearChat(); await refreshConversations(); questionBox.focus();
+}
+
+async function ensureActiveConversation() {
+  if (activeConversation) return;
+  if (health?.mongo_ready) {
+    const response = await fetch('/conversations', {method: 'POST'});
+    if (!response.ok) throw new Error('Could not start a conversation in MongoDB.');
+    const item = await response.json(); activeConversation = item.id;
+    await refreshConversations();
+  } else activeConversation = `local-${Date.now()}`;
 }
 
 async function openConversation(id) {
@@ -213,11 +655,15 @@ function updatePickedFile() {
 }
 
 async function sendFile(file) {
-  pushMessage('user', `Please read this file: ${file.name}`);
-  showTyping(); $('#send-button').disabled = true;
-  const data = new FormData(); data.append('file', file);
-  if (health?.mongo_ready && activeConversation) data.append('conversation_id', activeConversation);
+  stopVoiceCapture();
+  cancelActiveReply();
+  $('#send-button').disabled = true;
   try {
+    await ensureActiveConversation();
+    pushMessage('user', `Please read this file: ${file.name}`);
+    showTyping();
+    const data = new FormData(); data.append('file', file);
+    if (health?.mongo_ready && activeConversation) data.append('conversation_id', activeConversation);
     const response = await fetch('/read-file', {method: 'POST', body: data});
     const result = await response.json(); $('#typing-row')?.remove();
     if (!response.ok) throw new Error(result.detail || 'Diya could not read this file.');
@@ -231,21 +677,47 @@ async function sendFile(file) {
 }
 
 async function sendQuestion(question) {
-  pushMessage('user', question); showTyping(); $('#send-button').disabled = true;
+  cancelActiveReply();
+  const controller = new AbortController();
+  const requestId = requestGuard.start(controller);
+  $('#send-button').disabled = true;
   try {
+    await ensureActiveConversation();
+    const history = recentHistoryPayload();
+    pushMessage('user', question); showTyping();
     const useVoice = $('#voice-toggle').checked;
-    const endpoint = useVoice ? '/query/voice' : '/query';
-    const payload = {question, deep_think: $('#thinking-toggle').checked};
+    const endpoint = useVoice ? '/query/voice/stream' : '/query';
+    const payload = {question, deep_think: $('#thinking-toggle').checked, history};
     if (health?.mongo_ready && activeConversation) payload.conversation_id = activeConversation;
-    const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
-    const result = await response.json(); $('#typing-row')?.remove();
-    if (!response.ok) throw new Error(result.detail || 'Diya could not answer.');
-    const item = {role: 'assistant', content: result.answer, sources: result.sources || [], created_at: new Date().toISOString()};
-    messages.push(item); renderMessage(item, {playVoice: Boolean(result.audio_base64), audioBase64: result.audio_base64 || null}); storeLocal();
+    const requestStartedAt = performance.now();
+    const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal: controller.signal});
+    $('#typing-row')?.remove();
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.detail || 'Diya could not answer.');
+    }
+    if (useVoice) {
+      $('#send-button').disabled = false;
+      const item = {role: 'assistant', content: '', sources: [], created_at: new Date().toISOString()};
+      messages.push(item); renderMessage(item);
+      await consumeVoiceStream(response, item, conversationBox.lastElementChild, controller.signal, requestStartedAt);
+    } else {
+      const result = await response.json();
+      const item = {role: 'assistant', content: result.answer, sources: result.sources || [], created_at: new Date().toISOString()};
+      messages.push(item); renderMessage(item); storeLocal();
+    }
     if (health?.mongo_ready) await refreshConversations();
   } catch (error) {
-    $('#typing-row')?.remove(); const row = document.createElement('div'); row.className = 'error-banner'; row.textContent = error.message; conversationBox.append(row); scrollBottom();
-  } finally { $('#send-button').disabled = false; questionBox.focus(); }
+    $('#typing-row')?.remove();
+    if (error.name !== 'AbortError' && requestGuard.isCurrent(requestId)) {
+      controller.abort();
+      const row = document.createElement('div'); row.className = 'error-banner'; row.textContent = error.message; conversationBox.append(row); scrollBottom();
+    }
+  } finally {
+    if (requestGuard.finish(requestId)) {
+      $('#send-button').disabled = false; questionBox.focus();
+    }
+  }
 }
 
 form.addEventListener('submit', async (event) => {
@@ -253,9 +725,13 @@ form.addEventListener('submit', async (event) => {
   if (pickedFile) { const file = pickedFile; pickedFile = null; updatePickedFile(); questionBox.value = ''; await sendFile(file); return; }
   if (!text) return; questionBox.value = ''; questionBox.style.height = 'auto'; await sendQuestion(text);
 });
+$('#mic-button').addEventListener('click', () => {
+  if (voiceCapture) stopVoiceCapture();
+  else void startVoiceCapture();
+});
 questionBox.addEventListener('input', () => { questionBox.style.height = 'auto'; questionBox.style.height = `${Math.min(questionBox.scrollHeight, 180)}px`; });
 questionBox.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
-$('#new-chat').addEventListener('click', () => startConversation().catch(error => setStatus(error.message, 'Check MongoDB and try again', 'error')));
+$('#new-chat').addEventListener('click', () => { stopVoiceCapture(); cancelActiveReply(); startConversation().catch(error => setStatus(error.message, 'Check MongoDB and try again', 'error')); });
 $('#attach-button').addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => { pickedFile = fileInput.files?.[0] || null; updatePickedFile(); fileInput.value = ''; questionBox.focus(); });
 $('#remove-file').addEventListener('click', () => { pickedFile = null; updatePickedFile(); });
@@ -319,7 +795,18 @@ async function loadMemories() {
   if (!data.memories?.length) { const empty = document.createElement('div'); empty.className = 'memory-empty'; empty.textContent = 'Nothing saved yet. Tell Diya “Remember that…” or add a fact below.'; list.append(empty); return; }
   for (const item of data.memories) {
     const row = document.createElement('div'); row.className = 'memory-item'; const text = document.createElement('span'); text.textContent = item.text;
+    const edit = document.createElement('button'); edit.type = 'button'; edit.textContent = 'Edit'; edit.addEventListener('click', async () => {
+      const updated = window.prompt('Edit this saved memory', item.text);
+      if (updated === null || updated.trim() === item.text) return;
+      try {
+        const response = await fetch(`/memory/${encodeURIComponent(item.id)}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:updated,kind:item.kind})});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.detail || 'Could not update this memory.');
+        await loadMemories();
+      } catch (error) { setStatus('Could not update saved memory', error.message, 'error'); }
+    });
     const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Forget'; remove.addEventListener('click', async () => { await fetch(`/memory/${encodeURIComponent(item.id)}`, {method:'DELETE'}); await loadMemories(); }); row.append(text, remove); list.append(row);
+    row.insertBefore(edit, remove);
   }
 }
 $('#show-memories').addEventListener('click', async () => { try { await loadMemories(); $('#memory-dialog').showModal(); } catch { setStatus('Could not load saved memories', 'Check the local API', 'error'); } });
@@ -347,11 +834,27 @@ $('#show-knowledge').addEventListener('click', async () => {
   try { await loadKnowledge(); } catch (error) { $('#knowledge-status').textContent = error.message; }
 });
 const openReminders = async () => {
-  $('#reminder-dialog').showModal(); await loadReminders();
+  $('#reminder-dialog').showModal(); await Promise.all([loadReminders(), loadAgentTasks()]);
 };
 $('#show-reminders').addEventListener('click', openReminders);
 $('#show-reminders-mobile').addEventListener('click', openReminders);
 $('#reminder-refresh').addEventListener('click', loadReminders);
+$('#agent-refresh').addEventListener('click', loadAgentTasks);
+$('#agent-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const objective = $('#agent-objective').value.trim();
+  const scope = $('#agent-scope').value.trim();
+  const status = $('#agent-status'); const button = event.currentTarget.querySelector('button[type="submit"]');
+  button.disabled = true; status.textContent = 'Creating a validated plan…';
+  try {
+    const response = await fetch('/tasks/plan', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({objective, scope, max_steps: 10})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Could not plan this task.');
+    $('#agent-objective').value = ''; status.textContent = 'Plan saved. Review its steps before running.';
+    await loadAgentTasks();
+  } catch (error) { status.textContent = error.message; }
+  finally { button.disabled = false; }
+});
 $('#reminder-form').addEventListener('submit', async event => {
   event.preventDefault();
   const objective = $('#reminder-objective').value.trim();
@@ -411,6 +914,20 @@ $('#show-admin').addEventListener('click', async () => {
   $('#admin-dialog').showModal(); await loadAdminOverview();
 });
 $('#admin-refresh').addEventListener('click', loadAdminOverview);
+$('#admin-audio-check').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  const status = $('#admin-audio-status');
+  if (voiceCapture) { status.textContent = 'Stop local listening before running this check.'; return; }
+  if (activeAudios.size) { status.textContent = 'Wait for current audio playback to finish before running this check.'; return; }
+  button.disabled = true;
+  status.textContent = 'Allow microphone access and speak briefly during the local signal check. A short tone will play.';
+  try {
+    const result = await DiyaAudioDiagnostics.runLocalAudioCheck();
+    status.textContent = `Microphone: ${result.microphone}. Speaker: ${result.speaker}.`;
+  } catch (error) {
+    status.textContent = `Audio check failed: ${error.message || 'unexpected browser audio error'}`;
+  } finally { button.disabled = false; }
+});
 $('#admin-memories').addEventListener('click', async () => {
   $('#admin-dialog').close();
   try { await loadMemories(); $('#memory-dialog').showModal(); }
@@ -427,11 +944,21 @@ async function boot() {
   if (health?.mongo_ready) {
     try {
       const response = await fetch('/conversations'); const data = await response.json(); renderRecent(data.conversations || []);
-      if (data.conversations?.length) await openConversation(data.conversations[0].id);
-      else await startConversation();
+      // Show the welcome on every app entry. Previous conversations remain in
+      // Recent Conversations and a fresh one is created on the first message.
+      activeConversation = null; messages = []; conversationBox.replaceChildren(); welcome.hidden = false;
+      if (!data.conversations?.length) await startConversation();
     } catch { setStatus('MongoDB unavailable', 'Chats will not be saved until it reconnects', 'error'); }
   } else {
-    try { const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null'); if (saved?.messages?.length) { activeConversation = saved.id; messages = saved.messages; for (const item of messages) renderMessage(item); } }
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      if (saved?.messages?.length) {
+        activeConversation = saved.id; messages = saved.messages;
+        for (const item of messages) renderMessage(item);
+        // Keep the welcome visible on app entry without discarding the local chat.
+        welcome.hidden = false; $('.conversation').scrollTop = 0;
+      }
+    }
     catch { /* Ignore corrupt or blocked browser storage. */ }
   }
 }

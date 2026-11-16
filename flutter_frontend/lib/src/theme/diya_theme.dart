@@ -57,15 +57,27 @@ ThemeData buildDiyaTheme(Brightness brightness) {
     colorScheme: ColorScheme(
       brightness: brightness,
       primary: c.teal,
-      onPrimary: Colors.white,
+      onPrimary: brightness == Brightness.dark
+          ? const Color(0xFF10130F)
+          : Colors.white,
       secondary: c.accent,
       onSecondary: c.onAccent,
+      onSurfaceVariant: c.muted,
       surface: c.surface,
       onSurface: c.text,
+      surfaceDim: c.canvas,
+      surfaceBright: c.surfaceHigh,
+      surfaceContainerLowest: c.canvas,
+      surfaceContainerLow: c.surface,
+      surfaceContainer: c.surface,
+      surfaceContainerHigh: c.surfaceHigh,
       surfaceContainerHighest: c.surfaceHigh,
       outline: c.border,
+      outlineVariant: c.border,
       error: c.danger,
-      onError: Colors.white,
+      onError: brightness == Brightness.dark
+          ? const Color(0xFF2A120C)
+          : Colors.white,
     ),
     textTheme: textTheme,
     dividerTheme: DividerThemeData(color: c.border, thickness: 1, space: 1),
@@ -100,7 +112,8 @@ ThemeData buildDiyaTheme(Brightness brightness) {
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        minimumSize: const Size.fromHeight(46),
+        // A full-width minimum breaks buttons placed beside text in a Row.
+        minimumSize: const Size(64, 46),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
         ),

@@ -24,10 +24,12 @@ def _minutes(match: re.Match) -> int:
 
 
 def _clock(minutes: int) -> str:
-    hour, minute = divmod(minutes % (24 * 60), 60)
+    day_offset, in_day = divmod(minutes, 24 * 60)
+    hour, minute = divmod(in_day, 60)
     period = "AM" if hour < 12 else "PM"
     hour = hour % 12 or 12
-    return f"{hour}:{minute:02d} {period}"
+    day = " (previous day)" if day_offset < 0 else " (next day)" if day_offset > 0 else ""
+    return f"{hour}:{minute:02d} {period}{day}"
 
 
 def appointment_schedule(question: str) -> str | None:
@@ -43,12 +45,20 @@ def appointment_schedule(question: str) -> str | None:
         return "How long does it take to travel one way to the appointment?"
 
     appointment_at = _minutes(appointment)
+    appointment_hour = int(appointment.group("hour"))
+    if not 1 <= appointment_hour <= 12 or int(appointment.group("minute") or 0) >= 60:
+        return "Please give the appointment time as a valid clock time, such as 2:30 PM."
+    if current and appointment_at < _minutes(current):
+        return "That appointment time has already passed today. What date is the appointment?"
     amount = int(travel.group("amount"))
     duration = amount * (60 if travel.group("unit").casefold().startswith(("hour", "hr")) else 1)
     arrival = appointment_at - 15
     departure = arrival - duration
 
-    lines = ["Let's protect your appointment:"]
+    lines = [
+        "Appointment plan (assuming the appointment is today):",
+        "The 15-minute arrival buffer and travel time are estimates; I cannot check your calendar or live traffic.",
+    ]
     if current:
         now = _minutes(current)
         prep_end = max(now, departure - 15)
@@ -65,7 +75,9 @@ def appointment_schedule(question: str) -> str | None:
     lines.append(
         f"- {_clock(departure)}: Leave for the appointment ({amount} {travel.group('unit')} travel).")
     lines.append(f"- {_clock(arrival)}: Arrive, 15 minutes before the appointment.")
-    if re.search(r"\b(grocer(?:y|ies)|shopping|shop)\b", question, re.IGNORECASE):
-        lines.append(
-            "- After the appointment: Get groceries. The appointment end time and shopping duration are unknown.")
+    if re.search(r"\bgrocer(?:y|ies)\b", question, re.IGNORECASE):
+        lines.extend([
+            "After the appointment:",
+            "- Get groceries; shopping time was not provided, so this is not timed.",
+        ])
     return "\n".join(lines)

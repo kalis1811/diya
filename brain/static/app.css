@@ -35,6 +35,11 @@
 .reminder-remove:disabled{opacity:.5;cursor:wait}
 @media(max-width:760px){.mobile-reminders{display:block}}
 
+.welcome-duties-title{font-size:14px;font-weight:650;color:var(--ink);margin:0 0 8px}
+.welcome-duties{list-style:none;margin:0 0 22px;padding:0;display:grid;gap:6px;max-width:610px}
+.welcome-duties li{position:relative;padding-left:17px;color:#647181;font-size:12px;line-height:1.55}
+.welcome-duties li::before{content:"";position:absolute;left:1px;top:.62em;width:6px;height:6px;border-radius:50%;background:var(--teal)}
+
 /* Keep the chat shell within the visible browser area so the composer stays reachable. */
 .app-shell{height:100vh;height:100dvh;min-height:0;overflow:hidden}
 .main-panel{height:100vh;height:100dvh;min-height:0;overflow:hidden}
@@ -46,6 +51,7 @@
   .welcome-copy{margin:10px 0 18px;line-height:1.55}
   .prompt-card{min-height:62px;padding:9px}
 }
+.mic-button{display:flex;align-items:center;gap:6px;border:1px solid #cfe1dd;border-radius:8px;background:#f1f8f6;color:var(--teal);padding:6px 10px;font-size:10px;white-space:nowrap}.mic-button:hover{background:var(--mint)}.mic-button:disabled{cursor:not-allowed}.mic-button[aria-pressed="true"]{border-color:#c96e62;background:#fff0ed;color:#a44f45}.mic-button[aria-pressed="true"] .mic-icon{animation:mic-pulse 1.2s infinite}.mic-status{min-height:0;margin:2px auto 0;text-align:center;color:var(--teal);font-size:10px}.mic-status:empty{display:none}.mic-status.error{color:#a34c3f}@keyframes mic-pulse{50%{opacity:.35}}
 @media(max-height:700px){
   .conversation{padding-top:12px;padding-bottom:6px}
   .welcome{padding:0 0 8px}
@@ -62,3 +68,62 @@
   .composer-tools{padding-top:6px}
   .privacy-line{margin-top:4px}
 }
+.audio-check{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}.audio-check h3{margin:0 0 6px;font-size:14px}.audio-check>p:not(.admin-status){color:var(--muted);font-size:12px;line-height:1.55;margin:0}
+
+/* Phone navigation and app-like touch layout. */
+.mobile-menu-button,.mobile-nav,.mobile-nav-backdrop{display:none}
+@media(max-width:760px){
+  .mobile-menu-button{display:grid;place-items:center;flex:none;width:42px;height:42px;border:0;background:transparent;color:var(--navy);font-size:20px}
+  .topbar{gap:7px;padding-left:max(8px,env(safe-area-inset-left));padding-right:max(10px,env(safe-area-inset-right))}
+  .mobile-brand{white-space:nowrap}
+  .topbar-actions{gap:4px}
+  .icon-button{width:40px;height:40px;flex:none}
+  .mobile-nav-backdrop{display:block;position:fixed;inset:0;z-index:20;border:0;background:#10223880;backdrop-filter:blur(2px)}
+  .mobile-nav-backdrop[hidden]{display:none}
+  .mobile-nav{position:fixed;z-index:21;inset:0 auto 0 0;width:min( min(340px,88vw), 100%);display:flex;flex-direction:column;overflow-y:auto;padding:calc(12px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));background:var(--navy);color:#f4f6f8;box-shadow:18px 0 48px #101d2d35;transform:translateX(-105%);visibility:hidden;transition:transform .22s ease,visibility .22s}
+  .mobile-nav.open{transform:translateX(0);visibility:visible}
+  .mobile-nav-heading{display:flex;align-items:center;gap:11px;padding:8px 4px 22px}
+  .mobile-nav-heading .brand-mini{width:40px;height:40px;border-radius:12px;font-size:18px}
+  .mobile-nav-heading strong,.mobile-nav-heading small{display:block}
+  .mobile-nav-heading strong{font-size:17px}
+  .mobile-nav-heading small{margin-top:3px;color:#bac8d5;font-size:11px}
+  .mobile-nav-heading .icon-button{margin-left:auto;background:#ffffff12;border:0;color:white;font-size:22px}
+  .mobile-nav .new-chat{min-height:48px;margin-bottom:24px;padding:0 14px;background:#f1f4f6}
+  .mobile-nav .side-label{margin:8px 0 7px}
+  .mobile-nav .side-link{min-height:48px;width:100%;font-size:14px}
+  .mobile-nav .recent-heading{margin-top:20px}
+  .mobile-nav .recent-conversations{max-height:none;overflow:visible}
+  .mobile-nav .recent-chat{min-height:44px;width:100%;font-size:13px}
+  .mobile-nav-bottom{display:flex;align-items:center;gap:9px;margin-top:auto;padding:18px 8px max(4px,env(safe-area-inset-bottom));border-top:1px solid #ffffff20;color:#d0dae4;font-size:12px}
+  .mobile-nav-bottom .side-link{width:auto;margin-left:auto;padding:8px;color:#cbd5df;font-size:12px}
+  body.mobile-nav-open{overflow:hidden}
+  .conversation{padding-left:15px;padding-right:15px;padding-bottom:12px}
+  .composer-wrap{padding-left:10px;padding-right:10px;padding-bottom:max(10px,env(safe-area-inset-bottom))}
+  .composer{border-radius:18px;padding:11px 12px 10px}
+  .composer textarea{min-height:44px;font-size:16px}
+  .composer-tools{gap:8px}
+  .tool-options{gap:8px}
+  .toggle-label,.attach-button,.mic-button{min-height:42px;font-size:11px}
+  .mic-button{padding:8px 11px;border-radius:12px}
+  .send-button{height:42px;min-width:42px;justify-content:center;border-radius:13px;font-size:12px}
+  .privacy-line{line-height:1.4}
+  .message-text{font-size:15px;line-height:1.7}
+  .message-body{max-width:calc(100% - 38px)}
+  .info-dialog{max-height:calc(100dvh - 28px);overflow:auto;padding:22px 18px;border-radius:18px}
+}
+@media(max-width:380px){
+  .mobile-brand{font-size:0}
+  .mobile-brand .brand-mini{width:31px;height:31px;font-size:15px}
+  .topbar .model-status{min-width:0;overflow:hidden;white-space:nowrap}
+  #model-name{overflow:hidden;text-overflow:ellipsis}
+  .topbar-actions .icon-button{width:36px;height:36px}
+  .tool-options{gap:5px}
+  .toggle-label span:last-child{max-width:46px}
+}
+@media(prefers-reduced-motion:reduce){.mobile-nav{transition:none}}
+.voice-language-label{display:flex;align-items:center;gap:5px;color:#697786;font-size:10px;white-space:nowrap}.voice-language-label select{border:1px solid #dfe4e9;border-radius:7px;background:#fff;color:#34404c;padding:5px 7px;font:inherit;max-width:105px}
+.agent-task { align-items: flex-start; }
+.agent-task-content { display: grid; gap: .4rem; min-width: 0; }
+.agent-task-content ol { margin: .3rem 0 0; padding-left: 1.25rem; color: var(--muted, #68716f); }
+.agent-task-actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+.agent-task-actions button { border: 1px solid var(--line, #d7dedb); border-radius: 999px; padding: .45rem .8rem; background: var(--surface, white); cursor: pointer; }

@@ -1,4 +1,5 @@
 import io
+import json
 import struct
 import threading
 import wave
@@ -16,13 +17,17 @@ _CHUNK_FRAMES = 4000  # VENOM-proven Kaldi chunk size
 @dataclass
 class Transcript:
     text: str
-    confidence: float
+    confidence: float | None
+    language: str = "en"
 
 
 class VoskEngine:
-    def __init__(self, model_dir: Path, recognizer_factory=None):
+    def __init__(self, model_dir: Path, recognizer_factory=None, *, language="en"):
         self.model_dir = Path(model_dir)
         self._factory = recognizer_factory
+        self.language = language
+        self.supported_languages = [language]
+        self.supports_auto_language_detection = False
         self._model = None
         self._lock = threading.Lock()
 
@@ -36,7 +41,7 @@ class VoskEngine:
             raise VoskError(
                 f"Vosk model not found at {model_dir} - {SETUP_HINT} "
                 f"(or set BRAIN_VOSK_MODEL to an absolute path)")
-        return cls(model_dir)
+        return cls(model_dir, language=settings.vosk_language)
 
     def _make_recognizer(self, rate: int):
         if self._factory is not None:
@@ -49,21 +54,50 @@ class VoskEngine:
             from vosk import KaldiRecognizer
             return KaldiRecognizer(self._model, rate)
 
-    def transcribe(self, wav_bytes: bytes) -> Transcript:
+    def transcribe(self, wav_bytes: bytes, language: str | None = None) -> Transcript:
+        from brain.voice import normalize_language
+        requested = normalize_language(language)
+        if requested is not None and requested != self.language:
+            raise VoskError(
+                f"The configured Vosk model supports {self.language}, not {requested}. "
+                "Select Faster-Whisper for Tamil or change BRAIN_VOSK_LANGUAGE.")
         raw, channels, rate, sampwidth = self._decode_wav(wav_bytes)
         if sampwidth != 2:
             raise VoskError(
                 f"unsupported WAV sample width {sampwidth} bytes - record 16-bit PCM")
         mono = self._downmix(raw, channels)
-        rec = self._make_recognizer(rate)
-        chunk = _CHUNK_FRAMES * 2
-        for i in range(0, len(mono), chunk):
-            rec.AcceptWaveForm(mono[i:i + chunk])
-        final = rec.FinalResult()
-        text = (final.get("text") or "").strip()
-        confs = [w["conf"] for w in (final.get("result") or []) if "conf" in w]
+        try:
+            rec = self._make_recognizer(rate)
+            set_words = getattr(rec, "SetWords", None)
+            if set_words is not None:
+                set_words(True)
+            chunk = _CHUNK_FRAMES * 2
+            results = []
+            for i in range(0, len(mono), chunk):
+                if rec.AcceptWaveform(mono[i:i + chunk]):
+                    results.append(self._parse_result(rec.Result(), "segment"))
+            results.append(self._parse_result(rec.FinalResult(), "final"))
+        except VoskError:
+            raise
+        except Exception as e:
+            raise VoskError(
+                f"Vosk recognition failed ({type(e).__name__}): {e}") from e
+        text = " ".join((item.get("text") or "").strip()
+                         for item in results if (item.get("text") or "").strip())
+        confs = [word["conf"] for item in results
+                 for word in (item.get("result") or []) if "conf" in word]
         confidence = round(sum(confs) / len(confs), 3) if confs else 0.0
-        return Transcript(text=text, confidence=confidence)
+        return Transcript(text=text, confidence=confidence, language=self.language)
+
+    @staticmethod
+    def _parse_result(raw: str, result_kind: str) -> dict:
+        try:
+            result = json.loads(raw)
+        except (TypeError, json.JSONDecodeError) as e:
+            raise VoskError(f"Vosk returned an invalid {result_kind} result: {e}") from e
+        if not isinstance(result, dict):
+            raise VoskError(f"Vosk returned an invalid {result_kind} result object")
+        return result
 
     @staticmethod
     def _decode_wav(wav_bytes: bytes) -> tuple[bytes, int, int, int]:

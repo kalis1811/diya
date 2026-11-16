@@ -1,4 +1,5 @@
 import io
+import subprocess
 import wave
 from pathlib import Path
 
@@ -66,6 +67,25 @@ def test_discover_falls_back_to_tools_dir(tmp_path):
     assert eng.exe == tools / "piper.exe"
 
 
+def test_tamil_language_selects_configured_tamil_voice(tmp_path):
+    voice_dir = make_voice_dir(tmp_path)
+    make_voice_dir(tmp_path, "ta_IN-rasa_female-medium")
+    runner = fake_runner()
+    eng = PiperEngine(tmp_path / "piper.exe", voice_dir / "en_US-amy-medium.onnx",
+                      runner=runner,
+                      tamil_voice=voice_dir / "ta_IN-rasa_female-medium.onnx")
+    eng.synthesize("வணக்கம்", language="ta")
+    assert runner.calls[0]["cmd"][runner.calls[0]["cmd"].index("-m") + 1].endswith(
+        "ta_IN-rasa_female-medium.onnx")
+
+
+def test_tamil_language_requires_configured_voice(tmp_path):
+    runner = fake_runner()
+    eng = PiperEngine(tmp_path / "piper.exe", tmp_path / "en.onnx", runner=runner)
+    with pytest.raises(PiperError, match="Tamil speech output is not configured"):
+        eng.synthesize("வணக்கம்", language="ta")
+
+
 def test_discover_missing_exe_names_setup_command(tmp_path):
     with pytest.raises(PiperError, match="setup_voice"):
         PiperEngine.discover(Settings(piper_voice="en_US-amy-medium"),
@@ -78,6 +98,20 @@ def test_discover_finds_preferred_voice(tmp_path):
     eng = PiperEngine.discover(Settings(piper_voice="en_US-amy-medium"),
                                tools_dir=make_tools_dir(tmp_path), models_dir=voices)
     assert eng.voice == voices / "en_US-amy-medium.onnx"
+    assert eng.length_scale == 1.0
+    assert eng.sentence_silence == 0.2
+    assert eng.timeout_seconds == 60
+
+
+def test_discover_applies_configured_rate_and_sentence_pause(tmp_path):
+    voices = make_voice_dir(tmp_path)
+    eng = PiperEngine.discover(
+        Settings(piper_voice="en_US-amy-medium", piper_length_scale=0.85,
+                 piper_sentence_silence=0.3, piper_timeout_seconds=90),
+        tools_dir=make_tools_dir(tmp_path), models_dir=voices)
+    assert eng.length_scale == 0.85
+    assert eng.sentence_silence == 0.3
+    assert eng.timeout_seconds == 90
 
 
 def test_discover_skips_voice_without_sidecar(tmp_path):
@@ -104,6 +138,8 @@ def test_synthesize_returns_wav_bytes(tmp_path):
     call = run.calls[0]
     assert call["cmd"][0] == str(tmp_path / "piper.exe")
     assert call["cmd"][call["cmd"].index("-m") + 1] == str(voice)
+    assert call["cmd"][call["cmd"].index("--length_scale") + 1] == "1.0"
+    assert call["cmd"][call["cmd"].index("--sentence_silence") + 1] == "0.2"
     assert call["stdin"] == "hello there".encode("utf-8")
 
 
@@ -121,3 +157,37 @@ def test_synthesize_empty_text_refused(tmp_path):
                       runner=fake_runner())
     with pytest.raises(PiperError, match="empty"):
         eng.synthesize("   ")
+
+
+def test_synthesize_rejects_invalid_wav_and_removes_temporary_file(tmp_path):
+    paths = []
+
+    def broken_runner(cmd, _stdin):
+        path = Path(cmd[cmd.index("-f") + 1])
+        paths.append(path)
+        path.write_bytes(b"not a WAV")
+        return 0, b""
+
+    eng = PiperEngine(tmp_path / "piper.exe",
+                      make_voice_dir(tmp_path) / "en_US-amy-medium.onnx",
+                      runner=broken_runner)
+    with pytest.raises(PiperError, match="invalid WAV"):
+        eng.synthesize("Hello there.")
+    assert len(paths) == 1
+    assert not paths[0].exists()
+
+
+def test_synthesize_timeout_is_reported_and_removes_temporary_file(tmp_path):
+    paths = []
+
+    def timeout_runner(cmd, _stdin):
+        paths.append(Path(cmd[cmd.index("-f") + 1]))
+        raise subprocess.TimeoutExpired(cmd, timeout=9)
+
+    eng = PiperEngine(tmp_path / "piper.exe",
+                      make_voice_dir(tmp_path) / "en_US-amy-medium.onnx",
+                      runner=timeout_runner, timeout_seconds=9)
+    with pytest.raises(PiperError, match="timed out after 9 seconds"):
+        eng.synthesize("Hello there.")
+    assert len(paths) == 1
+    assert not paths[0].exists()

@@ -17,6 +17,8 @@ class AppShell extends StatelessWidget {
     required this.onToggleTheme,
     required this.onShowMemories,
     required this.onShowKnowledge,
+    required this.onShowReminders,
+    required this.onShowConnections,
     required this.onShowAdmin,
     super.key,
   });
@@ -27,27 +29,33 @@ class AppShell extends StatelessWidget {
   final VoidCallback onToggleTheme;
   final VoidCallback onShowMemories;
   final VoidCallback onShowKnowledge;
+  final VoidCallback onShowReminders;
+  final VoidCallback onShowConnections;
   final VoidCallback onShowAdmin;
+
+  AppSidebar _sidebar({required bool forceExpanded}) => AppSidebar(
+    conversations: chat.conversations,
+    activeId: chat.conversationId,
+    mongoReady: chat.mongoReady,
+    onNew: chat.newConversation,
+    onMemories: onShowMemories,
+    onKnowledge: onShowKnowledge,
+    onReminders: onShowReminders,
+    onConnections: onShowConnections,
+    onAdmin: onShowAdmin,
+    onOpen: chat.openConversation,
+    onDelete: chat.deleteConversation,
+    onDisconnect: chat.disconnect,
+    themeModeIcon: themeModeIcon,
+    onToggleTheme: onToggleTheme,
+    forceExpanded: forceExpanded,
+  );
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final desktop = constraints.maxWidth >= DiyaSpacing.navBreakpoint;
-        final sidebar = AppSidebar(
-          conversations: chat.conversations,
-          activeId: chat.conversationId,
-          mongoReady: chat.mongoReady,
-          onNew: chat.newConversation,
-          onMemories: onShowMemories,
-          onKnowledge: onShowKnowledge,
-          onAdmin: onShowAdmin,
-          onOpen: chat.openConversation,
-          onDelete: chat.deleteConversation,
-          onDisconnect: chat.disconnect,
-          themeModeIcon: themeModeIcon,
-          onToggleTheme: onToggleTheme,
-        );
         final chatPage = ChatPage(
           chat: chat,
           voice: voice,
@@ -58,15 +66,17 @@ class AppShell extends StatelessWidget {
           onShowMemories: onShowMemories,
         );
         if (desktop) {
-          return Row(
-            children: [
-              SizedBox(width: 276, child: sidebar),
-              Expanded(child: chatPage),
-            ],
+          return Scaffold(
+            body: Row(
+              children: [
+                _sidebar(forceExpanded: false),
+                Expanded(child: chatPage),
+              ],
+            ),
           );
         }
         return Scaffold(
-          drawer: Drawer(width: 298, child: sidebar),
+          drawer: Drawer(width: 272, child: _sidebar(forceExpanded: true)),
           appBar: AppBar(
             titleSpacing: 0,
             title: const Row(

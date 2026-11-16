@@ -1,6 +1,6 @@
 # Work completed
 
-This document summarizes the capabilities present in the Diya personal AI assistant project as of 20 October 2026. It is based on the current project documentation and source files. It does not treat a feature as validated at runtime just because its code is present.
+This document summarizes the capabilities present in the Diya personal AI assistant project as of 21 October 2026. It is based on the current project documentation and source files. It does not treat a feature as validated at runtime just because its code is present.
 
 ## Assistant and local knowledge
 
@@ -23,6 +23,10 @@ This document summarizes the capabilities present in the Diya personal AI assist
 - Added Piper text-to-speech, combined text-and-audio responses, and setup scripts for local voice files.
 - Added explicit allow-listed browser commands for opening and searching Google or YouTube.
 - Added a basic appointment scheduling/planning response helper.
+- Added time-aware greetings using the locally configured user name.
+- Added NewsAPI headlines for explicit current-news questions. News requires a valid local API key, internet access, and available provider quota.
+- Added Gmail OAuth mailbox search and draft creation. Personal WhatsApp uses a review-before-send handoff.
+- Added Windows toast scheduling for saved one-time reminders.
 
 ## Web/API and access
 
@@ -54,8 +58,8 @@ This document summarizes the capabilities present in the Diya personal AI assist
 
 ## Work still listed as future scope
 
-- The project documentation says other chat-import formats and Google account access are not implemented.
+- Gmail requires a configured Google OAuth client and user authorization. Personal WhatsApp integration cannot read chats or send automatically.
 - Automatic folder watching is not implemented; ingestion is run explicitly.
 - A personalized fine-tuned model is not integrated as the assistant's active model. Dataset preparation and training/evaluation utilities exist, but the model still needs to pass an evaluation gate before use.
-- Microphone controls in the chat UI remain future work; voice input is currently exposed through the API.
+- Diya does not connect to a calendar or check live traffic. The task ledger records state but does not execute arbitrary task steps.
 - Runtime-dependent features require their local services and assets, including Ollama models, MongoDB for persistent chat history, and optional voice/OCR components.

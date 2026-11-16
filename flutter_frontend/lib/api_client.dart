@@ -16,7 +16,13 @@ class DiyaApiException implements Exception {
 
 /// One server-sent event from POST /query/stream.
 class QueryEvent {
-  const QueryEvent._(this.type, {this.text = '', this.sources = const [], this.detail = '', this.timing = const {}});
+  const QueryEvent._(
+    this.type, {
+    this.text = '',
+    this.sources = const [],
+    this.detail = '',
+    this.timing = const {},
+  });
 
   final String type;
   final String text;
@@ -78,6 +84,37 @@ class DiyaApiClient {
     return _decode(response);
   }
 
+  Future<Map<String, dynamic>> put(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _client.put(
+      _uri(path),
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: jsonEncode(body),
+    );
+    return _decode(response);
+  }
+
+  Future<Map<String, dynamic>> submitFeedback({
+    required String question,
+    required String correction,
+    String scope = 'auto',
+  }) => post('/feedback', {
+    'question': question,
+    'correction': correction,
+    'scope': scope,
+  });
+
+  Future<Map<String, dynamic>> submitHelpfulFeedback({
+    required String question,
+    required String answer,
+  }) => post('/feedback', {
+    'question': question,
+    'answer': answer,
+    'rating': 'helpful',
+  });
+
   Future<Map<String, dynamic>> delete(String path) async {
     final response = await _client.delete(_uri(path), headers: _headers);
     return _decode(response);
@@ -117,7 +154,7 @@ class DiyaApiClient {
       delete('/knowledge/${Uri.encodeComponent(filename)}');
 
   /// Speaks [text] through Piper. Returns WAV audio bytes.
-  Future<Uint8List> speak(String text) async {
+  Future<Uint8List> speak(String text, {String language = 'en'}) async {
     final response = await _client.post(
       _uri('/voice/tts'),
       headers: {
@@ -125,7 +162,7 @@ class DiyaApiClient {
         'Content-Type': 'application/json',
         'Accept': 'audio/wav',
       },
-      body: jsonEncode({'text': text}),
+      body: jsonEncode({'text': text, 'language': language}),
     );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw _decodeException(response);
@@ -133,10 +170,14 @@ class DiyaApiClient {
     return response.bodyBytes;
   }
 
-  /// Transcribes a locally recorded 16-bit PCM WAV with Vosk.
-  Future<Map<String, dynamic>> transcribe(Uint8List wavBytes) async {
+  /// Transcribes a locally recorded 16-bit PCM WAV with the selected language.
+  Future<Map<String, dynamic>> transcribe(
+    Uint8List wavBytes, {
+    String language = 'auto',
+  }) async {
     final request = http.MultipartRequest('POST', _uri('/voice/transcribe'))
       ..headers.addAll(_headers)
+      ..fields['language'] = language
       ..files.add(
         http.MultipartFile.fromBytes('file', wavBytes, filename: 'voice.wav'),
       );

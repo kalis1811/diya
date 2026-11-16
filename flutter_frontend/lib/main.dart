@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'src/state/chat_controller.dart';
@@ -9,8 +11,15 @@ import 'src/widgets/app_shell.dart';
 import 'src/widgets/connect_screen.dart';
 import 'src/widgets/memory_sheet.dart';
 import 'src/widgets/knowledge_sheet.dart';
+import 'src/widgets/reminder_sheet.dart';
+import 'src/widgets/integrations_sheet.dart';
+import 'src/notifications/reminder_notifications.dart';
 
-void main() => runApp(const DiyaApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ReminderNotifications.instance.initialize();
+  runApp(const DiyaApp());
+}
 
 class DiyaApp extends StatefulWidget {
   const DiyaApp({super.key});
@@ -70,12 +79,55 @@ class DiyaHome extends StatefulWidget {
 class _DiyaHomeState extends State<DiyaHome> {
   late final ChatController _chat = ChatController();
   late final VoiceController _voice = VoiceController(() => _chat.api);
+  Timer? _reminderSyncTimer;
+  Timer? _chatSyncDebounce;
+  bool _syncingReminders = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _chat.addListener(_scheduleReminderSync);
+    _scheduleReminderSync();
+    _reminderSyncTimer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _syncReminders(),
+    );
+  }
 
   @override
   void dispose() {
+    _reminderSyncTimer?.cancel();
+    _chatSyncDebounce?.cancel();
+    _chat.removeListener(_scheduleReminderSync);
     _voice.dispose();
     _chat.dispose();
     super.dispose();
+  }
+
+  Future<void> _syncReminders() async {
+    final api = _chat.api;
+    if (api == null || _syncingReminders) return;
+    _syncingReminders = true;
+    try {
+      final response = await api.get('/tasks');
+      final tasks = (response['tasks'] as List? ?? [])
+          .whereType<Map>()
+          .map((task) => Map<String, dynamic>.from(task))
+          .toList();
+      await ReminderNotifications.instance.synchronize(tasks);
+    } catch (_) {
+      // Reminder polling must not interrupt chat if the API is unavailable.
+    } finally {
+      _syncingReminders = false;
+    }
+  }
+
+  void _scheduleReminderSync() {
+    if (_chatSyncDebounce?.isActive == true) return;
+    _chatSyncDebounce = Timer(
+      const Duration(milliseconds: 350),
+      _syncReminders,
+    );
   }
 
   Future<void> _showMemories() async {
@@ -110,6 +162,26 @@ class _DiyaHomeState extends State<DiyaHome> {
     );
   }
 
+  Future<void> _showReminders() async {
+    final api = _chat.api;
+    if (api == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => ReminderSheet(api: api),
+    );
+  }
+
+  Future<void> _showConnections() async {
+    final api = _chat.api;
+    if (api == null) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => IntegrationsSheet(api: api),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: _chat,
@@ -128,6 +200,8 @@ class _DiyaHomeState extends State<DiyaHome> {
         onToggleTheme: widget.onToggleTheme,
         onShowMemories: _showMemories,
         onShowKnowledge: _showKnowledge,
+        onShowReminders: _showReminders,
+        onShowConnections: _showConnections,
         onShowAdmin: _showAdmin,
       );
     },

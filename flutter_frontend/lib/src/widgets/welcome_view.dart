@@ -24,10 +24,10 @@ class WelcomeView extends StatelessWidget {
         return SingleChildScrollView(
           padding: const EdgeInsets.symmetric(
             horizontal: DiyaSpacing.s6,
-            vertical: DiyaSpacing.s5,
+            vertical: DiyaSpacing.s3,
           ),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: bounds.maxHeight - 48),
+            constraints: BoxConstraints(minHeight: bounds.maxHeight - 24),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 700),
@@ -35,35 +35,121 @@ class WelcomeView extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const VoiceMarkGlow(size: 52),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const VoiceMarkGlow(size: 54),
+                        const SizedBox(width: DiyaSpacing.s3),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: DiyaSpacing.s3,
+                            vertical: DiyaSpacing.s2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: DiyaTokens.of(context).tealSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.lock_outline_rounded,
+                                size: 14,
+                                color: DiyaTokens.of(context).teal,
+                              ),
+                              const SizedBox(width: DiyaSpacing.s1),
+                              Text(
+                                'Private and on this device',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: DiyaTokens.of(context).teal,
+                                  letterSpacing: 0,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: DiyaSpacing.s4),
                     Text(
-                      'YOUR PRIVATE ASSISTANT',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: DiyaTokens.of(context).teal,
-                        letterSpacing: 1.4,
-                      ),
-                    ),
-                    const SizedBox(height: DiyaSpacing.s2),
-                    Text(
-                      "What's on your mind?",
+                      "Welcome, Kamalesh.\nI'm here to help.",
                       style: theme.textTheme.displaySmall,
                     ),
-                    const SizedBox(height: DiyaSpacing.s3),
+                    const SizedBox(height: DiyaSpacing.s2 + 2),
                     Text(
-                      'Ask a question, think something through, or bring in a '
-                      'document. Diya answers from your own files, right here '
-                      'on this computer.',
+                      "I'm Diya, your personal assistant. Talk to me naturally; "
+                      'I can help you understand information, plan next steps, '
+                      'and work through problems with you.',
                       style: theme.textTheme.bodyMedium?.copyWith(
                         color: DiyaTokens.of(context).muted,
                       ),
                     ),
-                    const SizedBox(height: DiyaSpacing.s5),
+                    const SizedBox(height: DiyaSpacing.s3),
+                    Text(
+                      "What I'm here to do for you",
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: DiyaSpacing.s1),
+                    LayoutBuilder(
+                      builder: (context, responsibilityBounds) {
+                        final wide = responsibilityBounds.maxWidth >= 620;
+                        const items = <(IconData, String)>[
+                          (
+                            Icons.search_rounded,
+                            'Find and explain information from your indexed files and saved memories.',
+                          ),
+                          (
+                            Icons.lightbulb_outline_rounded,
+                            'Answer questions, explain ideas, and help plan or think through decisions.',
+                          ),
+                          (
+                            Icons.notifications_none_rounded,
+                            'Help with reminders and voice features when they are available.',
+                          ),
+                          (
+                            Icons.code_rounded,
+                            "Search and read Diya's project code when you ask; I cannot edit or delete it.",
+                          ),
+                        ];
+                        if (!wide) {
+                          return Column(
+                            children: [
+                              for (final item in items)
+                                _Responsibility(icon: item.$1, text: item.$2),
+                            ],
+                          );
+                        }
+                        final width =
+                            (responsibilityBounds.maxWidth - DiyaSpacing.s5) /
+                            2;
+                        return Wrap(
+                          spacing: DiyaSpacing.s5,
+                          children: [
+                            for (final item in items)
+                              SizedBox(
+                                width: width,
+                                child: _Responsibility(
+                                  icon: item.$1,
+                                  text: item.$2,
+                                ),
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: DiyaSpacing.s3),
+                    Text(
+                      'A few ways to begin',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: DiyaSpacing.s2),
                     LayoutBuilder(
                       builder: (context, suggestionsBounds) {
                         final wide = suggestionsBounds.maxWidth >= 620;
                         final width = wide
-                            ? (suggestionsBounds.maxWidth - DiyaSpacing.s2 * 2) / 3
+                            ? (suggestionsBounds.maxWidth -
+                                      DiyaSpacing.s2 * 2) /
+                                  3
                             : suggestionsBounds.maxWidth;
                         return Wrap(
                           spacing: DiyaSpacing.s2,
@@ -134,6 +220,35 @@ class WelcomeView extends StatelessWidget {
   }
 }
 
+class _Responsibility extends StatelessWidget {
+  const _Responsibility({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = DiyaTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: tokens.teal),
+          const SizedBox(width: DiyaSpacing.s2),
+          Expanded(
+            child: Text(
+              text,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: tokens.muted, height: 1.4),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Suggestion extends StatelessWidget {
   const _Suggestion({
     required this.icon,
@@ -157,10 +272,10 @@ class _Suggestion extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 72),
+          constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.symmetric(
             horizontal: DiyaSpacing.s3,
-            vertical: DiyaSpacing.s3,
+            vertical: DiyaSpacing.s2 + 2,
           ),
           decoration: BoxDecoration(
             border: Border.all(color: c.border),
@@ -200,11 +315,7 @@ class _Suggestion extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.arrow_outward_rounded,
-                color: c.faint,
-                size: 14,
-              ),
+              Icon(Icons.arrow_outward_rounded, color: c.faint, size: 14),
             ],
           ),
         ),

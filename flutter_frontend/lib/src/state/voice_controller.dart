@@ -17,17 +17,24 @@ class VoiceController extends ChangeNotifier {
   final AudioPlayer _player = AudioPlayer();
 
   bool speaking = false;
+  bool transcribing = false;
   String? playingId;
   bool recording = false;
   int recordingSeconds = 0;
   String? error;
+  String? transcriptionLanguage;
 
   MicRecording? _activeRecording;
+  String _recordingLanguage = 'auto';
   Timer? _recordingTicker;
 
   bool get hasAudio => _api() != null;
 
-  Future<void> toggleSpeak(String id, String text) async {
+  Future<void> toggleSpeak(
+    String id,
+    String text, {
+    String language = 'en',
+  }) async {
     if (speaking && playingId == id) {
       await stopSpeaking();
       return;
@@ -36,7 +43,7 @@ class VoiceController extends ChangeNotifier {
     if (client == null || text.trim().isEmpty) return;
     await stopSpeaking();
     try {
-      final bytes = await client.speak(text);
+      final bytes = await client.speak(text, language: language);
       speaking = true;
       playingId = id;
       error = null;
@@ -58,7 +65,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Toggles the mic. Returns transcript text when a recording finishes,
   /// null otherwise (start/cancel paths).
-  Future<String?> toggleRecording() async {
+  Future<String?> toggleRecording({String language = 'auto'}) async {
     if (recording) {
       return _finishRecording();
     }
@@ -71,6 +78,8 @@ class VoiceController extends ChangeNotifier {
       return null;
     }
     _activeRecording = session;
+    _recordingLanguage = language;
+    transcriptionLanguage = null;
     recording = true;
     recordingSeconds = 0;
     error = null;
@@ -92,14 +101,34 @@ class VoiceController extends ChangeNotifier {
     if (session == null) return null;
     final bytes = await session.stop();
     if (bytes == null) return null;
+    transcribing = true;
+    notifyListeners();
     try {
-      final result = await _api()!.transcribe(bytes);
+      final result = await _api()!.transcribe(
+        bytes,
+        language: _recordingLanguage,
+      );
+      transcriptionLanguage = result['language']?.toString();
       return result['text']?.toString();
     } on DiyaApiException catch (e) {
       error = e.message;
       notifyListeners();
       return null;
+    } finally {
+      transcribing = false;
+      notifyListeners();
     }
+  }
+
+  /// Stops an in-progress capture without transcribing or sending it.
+  Future<void> cancelRecording() async {
+    final session = _activeRecording;
+    _activeRecording = null;
+    _recordingTicker?.cancel();
+    _recordingTicker = null;
+    recording = false;
+    notifyListeners();
+    await session?.stop();
   }
 
   void clearError() {

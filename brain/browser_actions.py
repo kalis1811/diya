@@ -15,7 +15,11 @@ class BrowserCommand:
 
 _OPEN_SITE = re.compile(
     r"^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
-    r"(?:open|go\s+to|visit)\s+(google|youtube)(?:\.com)?[.!?]*$",
+    r"(?:open|launch|go\s+to|visit)\s+(?:the\s+)?"
+    r"(google|youtube)(?:\.com)?"
+    r"(?:\s+(?:app|website|web\s+site|site|page))?"
+    r"(?:\s+(?:in|on)\s+(?:(?:my|the|a|your)\s+)?(?:web\s+)?browser)?"
+    r"[.!?]*$",
     re.IGNORECASE,
 )
 _SEARCH_FOR = re.compile(
@@ -28,11 +32,44 @@ _SEARCH_ON = re.compile(
     r"(?:search|find)\s+(.+?)\s+on\s+(google|youtube)[.!?]*$",
     re.IGNORECASE,
 )
+_ORDER_PRODUCT = re.compile(
+    r"^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:i\s+want\s+to\s+|i'd\s+like\s+to\s+)?"
+    r"(?:order|buy|purchase|get)\s+(?:me\s+)?(.+?)\s+"
+    r"(?:on|in|from|at|via)\s+(amazon(?:\.in)?|blinkit|flipkart|flipcart)"
+    r"(?:\s+(?:please|for\s+me))?[.!?]*$",
+    re.IGNORECASE,
+)
+_PLACE_ORDER_FOR = re.compile(
+    r"^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:place\s+)?(?:an?\s+)?order\s+for\s+(.+?)\s+"
+    r"(?:on|in|from|at|via)\s+(amazon(?:\.in)?|blinkit|flipkart|flipcart)"
+    r"[.!?]*$",
+    re.IGNORECASE,
+)
 
 
 def parse_browser_command(text: str) -> BrowserCommand | None:
-    """Recognize only explicit site-open and search requests."""
+    """Recognize explicit site, search, and marketplace product-search requests."""
     text = text.strip()
+    match = _ORDER_PRODUCT.fullmatch(text) or _PLACE_ORDER_FOR.fullmatch(text)
+    if match:
+        product, marketplace = match.groups()
+        product = product.strip().strip("\"'")
+        if not product:
+            return None
+        marketplace = marketplace.lower()
+        if marketplace in {"amazon", "amazon.in"}:
+            url = "https://www.amazon.in/s?" + urlencode({"k": product})
+            label = "Amazon product search"
+        elif marketplace == "blinkit":
+            url = "https://blinkit.com/s/?" + urlencode({"q": product})
+            label = "Blinkit product search"
+        else:
+            url = "https://www.flipkart.com/search?" + urlencode({"q": product})
+            label = "Flipkart product search"
+        return BrowserCommand(label, url)
+
     match = _OPEN_SITE.fullmatch(text)
     if match:
         site = match.group(1).lower()
@@ -75,4 +112,7 @@ def run_browser_command(
         return f"I couldn't open {command.label} in the default browser."
     if opened is False:
         return f"I couldn't open {command.label} in the default browser."
+    if command.label.endswith(" product search"):
+        return (f"Opened {command.label} in your default browser. I haven't placed an order. "
+                "Review the item, delivery address, and total, then confirm checkout yourself.")
     return f"Opened {command.label} in your default browser."

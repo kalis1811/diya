@@ -1,4 +1,14 @@
 services:
+  sie:
+    image: ghcr.io/superlinked/sie-server:v0.11.1-cpu-default
+    container_name: diya-sie
+    profiles: ["sie"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - sie_hf_cache:/app/.cache/huggingface
+
   mongodb:
     image: mongo:8.0
     container_name: diya-mongodb
@@ -10,3 +20,4 @@ services:
 
 volumes:
   diya_mongodb:
+  sie_hf_cache:

@@ -2,18 +2,19 @@ import argparse
 import hashlib
 import os
 import shutil
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf as fitz
 from llama_index.core import Document, SimpleDirectoryReader, StorageContext, VectorStoreIndex
 from llama_index.core.node_parser import SentenceSplitter
-from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient, models
 
 from brain import chat_exports
 from brain.config import Settings
+from brain.embeddings import create_embedding
 
 COLLECTION = "brain"
 
@@ -77,6 +78,9 @@ def build_documents(settings: Settings) -> tuple[list[Document], list[str]]:
             if f.name.startswith("."):
                 continue
             try:
+                if f.suffix.lower() == ".docx" and not zipfile.is_zipfile(f):
+                    warnings.append(f"{category}: skipped {f.name}: invalid DOCX archive")
+                    continue
                 loaded = SimpleDirectoryReader(input_files=[str(f)]).load_data()
                 for d in loaded:
                     if not d.get_content().strip():
@@ -216,8 +220,7 @@ def run_ingest(settings: Settings, rebuild: bool = False, embed_model=None) -> "
         ]
 
         if new_docs:
-            embed = embed_model or OllamaEmbedding(model_name=settings.embed_model,
-                                                   base_url=settings.ollama_host)
+            embed = embed_model or create_embedding(settings)
             splitter = SentenceSplitter(chunk_size=settings.chunk_size,
                                         chunk_overlap=settings.chunk_overlap)
             # Local Qdrant does not support payload indexes. LlamaIndex creates
@@ -244,8 +247,17 @@ def run_ingest(settings: Settings, rebuild: bool = False, embed_model=None) -> "
         })
     finally:
         client.close()
-    return IngestStats(files_new=new_file_count, files_skipped=skipped_file_count,
-                       chunks_indexed=chunks, warnings=warnings)
+    stats = IngestStats(files_new=new_file_count, files_skipped=skipped_file_count,
+                        chunks_indexed=chunks, warnings=warnings)
+    from brain.web_learning import mark_indexed_web_text
+    mark_indexed_web_text(settings)
+    from brain.software_log import record as record_software_activity
+    action = "rebuild completed" if rebuild else "refresh completed"
+    record_software_activity(
+        settings, "indexing",
+        f"Knowledge index {action}: {stats.files_new} new files, "
+        f"{stats.files_skipped} unchanged files, {stats.chunks_indexed} chunks total.")
+    return stats
 
 
 @dataclass
@@ -267,7 +279,15 @@ def main() -> None:
     ap.add_argument("--rebuild", action="store_true", help="wipe the index and re-ingest everything")
     args = ap.parse_args()
     from brain.config import get_settings
-    print(run_ingest(get_settings(), rebuild=args.rebuild))
+    settings = get_settings()
+    try:
+        print(run_ingest(settings, rebuild=args.rebuild))
+    except Exception as exc:
+        from brain.software_log import record as record_software_activity
+        record_software_activity(
+            settings, "indexing_failed",
+            f"Knowledge indexing failed with {type(exc).__name__}.")
+        raise
 
 
 if __name__ == "__main__":

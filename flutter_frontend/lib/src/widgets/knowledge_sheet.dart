@@ -4,14 +4,11 @@ import 'package:flutter/material.dart';
 import '../../api_client.dart';
 import '../theme/diya_tokens.dart';
 import 'error_note.dart';
+import 'sheet_scaffold.dart';
 
 /// Manage local documents that are retained and indexed for future answers.
 class KnowledgeSheet extends StatefulWidget {
-  const KnowledgeSheet({
-    required this.api,
-    required this.onChanged,
-    super.key,
-  });
+  const KnowledgeSheet({required this.api, required this.onChanged, super.key});
 
   final DiyaApiClient api;
   final VoidCallback onChanged;
@@ -47,7 +44,12 @@ class _KnowledgeSheetState extends State<KnowledgeSheet> {
         _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = e.toString(); });
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
+      }
     }
   }
 
@@ -55,10 +57,22 @@ class _KnowledgeSheetState extends State<KnowledgeSheet> {
     if (_busy) return;
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['pdf', 'txt', 'md', 'csv', 'docx', 'html', 'htm', 'json'],
+      allowedExtensions: [
+        'pdf',
+        'txt',
+        'md',
+        'csv',
+        'docx',
+        'html',
+        'htm',
+        'json',
+      ],
     );
     if (picked.isEmpty || !mounted) return;
-    setState(() { _busy = true; _error = null; });
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.api.uploadKnowledge(picked.single);
       widget.onChanged();
@@ -76,15 +90,26 @@ class _KnowledgeSheetState extends State<KnowledgeSheet> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Remove this document?'),
-        content: Text('“$filename” will be removed from Diya’s local knowledge base.'),
+        content: Text(
+          '“$filename” will be removed from Diya’s local knowledge base.',
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Remove')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
-    setState(() { _busy = true; _error = null; });
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     try {
       await widget.api.removeKnowledge(filename);
       widget.onChanged();
@@ -99,76 +124,119 @@ class _KnowledgeSheetState extends State<KnowledgeSheet> {
   @override
   Widget build(BuildContext context) {
     final c = DiyaTokens.of(context);
-    return SafeArea(
-      child: DraggableScrollableSheet(
-        initialChildSize: .78,
-        minChildSize: .48,
-        maxChildSize: .94,
-        expand: false,
-        builder: (context, scrollController) => Column(
+    return DraggableScrollableSheet(
+      initialChildSize: .78,
+      minChildSize: .48,
+      maxChildSize: .94,
+      expand: false,
+      builder: (context, scrollController) => SheetScaffold(
+        title: 'Knowledge base',
+        subtitle: 'Local documents Diya can use in future answers.',
+        actions: [
+          IconButton(
+            tooltip: 'Close knowledge base',
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ],
+        child: Column(
           children: [
-            const SizedBox(height: DiyaSpacing.s2),
-            Container(width: 38, height: 4,
-              decoration: BoxDecoration(color: c.border, borderRadius: BorderRadius.circular(5))),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(DiyaSpacing.s5, DiyaSpacing.s4, DiyaSpacing.s4, DiyaSpacing.s3),
-              child: Row(children: [
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Knowledge base', style: Theme.of(context).textTheme.headlineMedium),
-                  const SizedBox(height: DiyaSpacing.s1),
-                  Text('Local documents Diya can use in future answers.', style: Theme.of(context).textTheme.bodySmall),
-                ])),
-                IconButton(onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close_rounded)),
-              ]),
-            ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: DiyaSpacing.s5),
-              child: Row(children: [
-                Expanded(child: Text('${_files.length} saved files · $_chunks indexed pieces',
-                  style: Theme.of(context).textTheme.bodySmall)),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _add,
-                  icon: _busy
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.add_rounded),
-                  label: Text(_busy ? 'Indexing…' : 'Add document'),
-                ),
-              ]),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final status = Text(
+                    '${_files.length} saved files · $_chunks indexed pieces',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  );
+                  final addButton = FilledButton.icon(
+                    onPressed: _busy ? null : _add,
+                    icon: _busy
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.add_rounded),
+                    label: Text(_busy ? 'Indexing…' : 'Add document'),
+                  );
+                  if (constraints.maxWidth < 520) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        status,
+                        const SizedBox(height: DiyaSpacing.s2),
+                        addButton,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: status),
+                      addButton,
+                    ],
+                  );
+                },
+              ),
             ),
             if (_error != null)
-              Padding(padding: const EdgeInsets.all(DiyaSpacing.s4), child: ErrorNote(message: _error!)),
+              Padding(
+                padding: const EdgeInsets.all(DiyaSpacing.s4),
+                child: ErrorNote(message: _error!),
+              ),
             const SizedBox(height: DiyaSpacing.s2),
             Expanded(
               child: _loading
                   ? const Center(child: CircularProgressIndicator())
                   : _files.isEmpty
-                      ? Center(child: Padding(
-                          padding: const EdgeInsets.all(DiyaSpacing.s6),
-                          child: Text('No documents yet. Add a PDF, text, Markdown, CSV, DOCX, HTML, or JSON file to start.',
-                            textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodyMedium),
-                        ))
-                      : ListView.separated(
-                          controller: scrollController,
-                          padding: const EdgeInsets.fromLTRB(DiyaSpacing.s5, DiyaSpacing.s2, DiyaSpacing.s5, DiyaSpacing.s5),
-                          itemCount: _files.length,
-                          separatorBuilder: (_, _) => Divider(color: c.border, height: 1),
-                          itemBuilder: (context, index) {
-                            final file = _files[index];
-                            final name = file['name']?.toString() ?? 'Unknown file';
-                            final bytes = file['size'] as int? ?? 0;
-                            return ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.description_outlined, color: c.teal),
-                              title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: Text('${(bytes / 1024).ceil()} KB'),
-                              trailing: IconButton(
-                                tooltip: 'Remove from knowledge base',
-                                onPressed: _busy ? null : () => _remove(name),
-                                icon: Icon(Icons.delete_outline_rounded, color: c.danger),
-                              ),
-                            );
-                          },
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(DiyaSpacing.s6),
+                        child: Text(
+                          'No documents yet. Add a PDF, text, Markdown, CSV, DOCX, HTML, or JSON file to start.',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyMedium,
                         ),
+                      ),
+                    )
+                  : ListView.separated(
+                      controller: scrollController,
+                      padding: const EdgeInsets.fromLTRB(
+                        DiyaSpacing.s5,
+                        DiyaSpacing.s2,
+                        DiyaSpacing.s5,
+                        DiyaSpacing.s5,
+                      ),
+                      itemCount: _files.length,
+                      separatorBuilder: (_, _) =>
+                          Divider(color: c.border, height: 1),
+                      itemBuilder: (context, index) {
+                        final file = _files[index];
+                        final name = file['name']?.toString() ?? 'Unknown file';
+                        final bytes = file['size'] as int? ?? 0;
+                        return ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            Icons.description_outlined,
+                            color: c.teal,
+                          ),
+                          title: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text('${(bytes / 1024).ceil()} KB'),
+                          trailing: IconButton(
+                            tooltip: 'Remove from knowledge base',
+                            onPressed: _busy ? null : () => _remove(name),
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              color: c.danger,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
             ),
           ],
         ),

@@ -7,7 +7,7 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
-from brain.memory import MemoryStore
+from brain.memory import MemoryStore, infer_scope, memory_scope, scope_applies
 
 
 def _now() -> str:
@@ -70,6 +70,7 @@ class BrainStorage:
                 {"kind": item["kind"], "text_key": key},
                 {"$setOnInsert": {"_id": item["id"], "text": item["text"],
                                    "text_key": key, "kind": item["kind"],
+                                   "scope": memory_scope(item),
                                    "created_at": item["created_at"]}}, upsert=True)
 
     @property
@@ -79,38 +80,109 @@ class BrainStorage:
     def get_all(self) -> list[dict]:
         if self._db is None:
             return self._fallback.get_all()
-        return [{"id": row["_id"], "text": row["text"], "kind": row["kind"],
-                 "created_at": row["created_at"]}
-                for row in self._db.memories.find({}, {"text": 1, "kind": 1,
-                                                       "created_at": 1}).sort("created_at", 1)]
+        items = []
+        for row in self._db.memories.find({}, {"text": 1, "kind": 1, "scope": 1,
+                                               "created_at": 1}).sort("created_at", 1):
+            item = {"id": row["_id"], "text": row["text"], "kind": row["kind"],
+                    "scope": row.get("scope"), "created_at": row["created_at"]}
+            item["scope"] = memory_scope(item)
+            items.append(item)
+        return items
 
-    def add(self, text: str, kind: str = "fact") -> dict:
+    def preferences(self, question: str = "", limit: int = 8) -> list[str]:
+        """Return global and topic-matched owner-approved response preferences."""
+        if limit < 1:
+            return []
+        return [item["text"] for item in self.get_all()
+                if item["kind"] == "preference"
+                and scope_applies(memory_scope(item), question)][-limit:]
+
+    def liked_examples(self, question: str, limit: int = 3) -> list[str]:
+        """Return relevant liked answers for style guidance, not factual recall."""
+        if limit < 1:
+            return []
+        import re
+        stop = {"the", "and", "for", "are", "but", "not", "you", "your", "with",
+                "from", "that", "this", "what", "where", "when", "how", "can",
+                "does", "have", "about", "question", "liked", "answer", "style"}
+        terms = {word.casefold() for word in re.findall(r"[\w'-]+", question)
+                 if len(word) > 2 and word.casefold() not in stop}
+        ranked = []
+        for position, item in enumerate(self.get_all()):
+            if item["kind"] != "example":
+                continue
+            scope = memory_scope(item)
+            if scope.startswith("topic:") and not scope_applies(scope, question):
+                continue
+            words = {word.casefold() for word in re.findall(r"[\w'-]+", item["text"])
+                     if len(word) > 2 and word.casefold() not in stop}
+            overlap = len(terms & words)
+            if overlap:
+                ranked.append((overlap, position, item["text"]))
+        ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [text for _, _, text in ranked[:limit]]
+
+    def add(self, text: str, kind: str = "fact", scope: str | None = None,
+            question: str = "") -> dict:
         if self._db is None:
-            return self._fallback.add(text, kind)
+            return self._fallback.add(text, kind, scope, question)
         text = " ".join(text.split())
         if not text:
             raise ValueError("Memory text must not be blank.")
         if len(text) > 2000:
             raise ValueError("A memory must be 2000 characters or fewer.")
-        if kind not in {"fact", "preference", "correction"}:
-            raise ValueError("Memory kind must be fact, preference, or correction.")
+        if kind not in {"fact", "preference", "correction", "example"}:
+            raise ValueError("Memory kind must be fact, preference, correction, or example.")
+        scope = infer_scope(text, kind, requested=scope, question=question)
+        if kind == "preference" and scope == "question":
+            scope = "global"
         key = text.casefold()
-        duplicate = self._db.memories.find_one({"kind": kind, "text_key": key})
+        duplicate = next((item for item in self.get_all()
+                          if item["kind"] == kind and item["text"].casefold() == key
+                          and memory_scope(item) == scope), None)
         if duplicate:
-            return {"id": duplicate["_id"], "text": duplicate["text"],
-                    "kind": duplicate["kind"], "created_at": duplicate["created_at"]}
+            return duplicate
         if self._db.memories.count_documents({}) >= 500:
             raise ValueError("Memory is full (500 items). Remove older items first.")
         item = {"_id": uuid4().hex, "text": text, "text_key": key,
-                "kind": kind, "created_at": _now()}
+                "kind": kind, "scope": scope, "created_at": _now()}
         self._db.memories.insert_one(item)
         return {"id": item["_id"], "text": text, "kind": kind,
-                "created_at": item["created_at"]}
+                "scope": scope, "created_at": item["created_at"]}
 
     def delete(self, memory_id: str) -> bool:
         if self._db is None:
             return self._fallback.delete(memory_id)
         return self._db.memories.delete_one({"_id": memory_id}).deleted_count > 0
+
+    def update(self, memory_id: str, text: str, kind: str = "fact",
+               scope: str | None = None) -> dict | None:
+        if self._db is None:
+            return self._fallback.update(memory_id, text, kind, scope)
+        text = " ".join(text.split())
+        if not text:
+            raise ValueError("Memory text must not be blank.")
+        if len(text) > 2000:
+            raise ValueError("A memory must be 2000 characters or fewer.")
+        if kind not in {"fact", "preference", "correction", "example"}:
+            raise ValueError("Memory kind must be fact, preference, correction, or example.")
+        scope = infer_scope(text, kind, requested=scope)
+        if kind == "preference" and scope == "question":
+            scope = "global"
+        target = self._db.memories.find_one({"_id": memory_id})
+        if target is None:
+            return None
+        key = text.casefold()
+        duplicate = self._db.memories.find_one({"_id": {"$ne": memory_id},
+            "kind": kind, "text_key": key, "scope": scope})
+        if duplicate:
+            raise ValueError("An identical memory already exists.")
+        updated_at = _now()
+        self._db.memories.update_one({"_id": memory_id}, {"$set": {
+            "text": text, "text_key": key, "kind": kind, "scope": scope,
+            "updated_at": updated_at}})
+        return {"id": memory_id, "text": text, "kind": kind, "scope": scope,
+                "created_at": target.get("created_at"), "updated_at": updated_at}
 
     def recall(self, question: str, limit: int = 8) -> list[dict]:
         if self._db is None:
@@ -121,10 +193,20 @@ class BrainStorage:
                  if len(w) > 2 and w.casefold() not in stop}
         ranked = []
         for position, item in enumerate(self.get_all()):
+            if item["kind"] == "example":
+                continue
+            scope = memory_scope(item)
+            if item["kind"] == "preference" and not scope_applies(scope, question):
+                continue
+            if (item["kind"] == "correction" and scope.startswith("topic:")
+                    and not scope_applies(scope, question)):
+                continue
             words = {w.casefold() for w in re.findall(r"\w+", item["text"])
                      if len(w) > 2 and w.casefold() not in stop}
             overlap = len(terms & words)
-            score = 1.0 + overlap if item["kind"] == "preference" else float(overlap)
+            score = (1.0 + overlap if item["kind"] == "preference"
+                     or (item["kind"] == "correction" and scope.startswith("topic:"))
+                     else float(overlap))
             if score:
                 ranked.append((score, position, item))
         ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
@@ -186,6 +268,18 @@ class BrainStorage:
                  "sources": row.get("sources", []), "created_at": row["created_at"]}
                 for row in self._db.messages.find({"conversation_id": conversation_id})
                 .sort("created_at", 1)]
+
+    def conversation_messages_tail(self, conversation_id: str,
+                                   limit: int) -> list[dict]:
+        """Read only the newest messages needed for model context or turn state."""
+        if limit < 1 or self._db is None:
+            return []
+        rows = list(self._db.messages.find({"conversation_id": conversation_id})
+                    .sort([("created_at", -1), ("_id", -1)]).limit(limit))
+        rows.reverse()
+        return [{"id": row["_id"], "role": row["role"], "content": row["content"],
+                 "sources": row.get("sources", []), "created_at": row["created_at"]}
+                for row in rows]
 
     def delete_conversation(self, conversation_id: str) -> bool:
         if self._db is None:

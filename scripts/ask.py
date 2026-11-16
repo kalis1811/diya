@@ -6,7 +6,7 @@ from brain.browser_actions import run_browser_command
 from brain.config import get_settings
 from brain.engine import EmptyIndexError, load_engine, should_use_deep_thinking
 from brain.memory import inferred_kind, parse_remember_command
-from brain.ollama_client import OllamaClient
+from brain.llm import create_llm_provider
 from brain.storage import get_storage
 from brain.scheduling import appointment_schedule
 
@@ -34,8 +34,10 @@ def _answer_without_index(question: str, settings, deep_think: bool) -> str:
         return persona.REFUSAL
     context = "[Personal memory]\n" + "\n".join(
         f"({item['kind']}) {item['text']}" for item in memories)
-    use_thinking = should_use_deep_thinking(question, deep_think, settings.llm_model)
-    response = OllamaClient(settings.ollama_host, settings.llm_model).chat([
+    client = create_llm_provider(settings)
+    use_thinking = should_use_deep_thinking(
+        question, deep_think, settings.llm_model, client.model_capabilities())
+    response = client.chat([
         {"role": "system", "content": persona.build_system_prompt(
             context, grounded_only=personal)},
         {"role": "user", "content": question},
