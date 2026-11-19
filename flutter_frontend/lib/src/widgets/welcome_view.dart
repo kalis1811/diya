@@ -1,209 +1,152 @@
 import 'package:flutter/material.dart';
 
 import '../theme/diya_tokens.dart';
-import 'thinking_indicator.dart';
+import 'diya_primitives.dart';
 
-/// Empty-chat hero: glowing lamp, headline, and suggestion cards.
+/// Empty-chat hero: lamp halo, headline, prompt cards and knowledge mounts.
 class WelcomeView extends StatelessWidget {
   const WelcomeView({
     required this.onPrompt,
-    required this.onAttach,
     required this.voiceReady,
+    required this.indexedChunks,
+    required this.onAttach,
     super.key,
   });
 
   final ValueChanged<String> onPrompt;
-  final VoidCallback onAttach;
   final bool voiceReady;
+  final int indexedChunks;
+  final VoidCallback onAttach;
+
+  static const _prompts = <_PromptSpec>[
+    _PromptSpec(
+      icon: Icons.menu_book_outlined,
+      title: 'Summarize notes',
+      subtitle:
+          'Condense existing notes, meetings, or reading excerpts into key takeaways.',
+      prompt: 'Summarize the notes I provide and organize the key takeaways.',
+    ),
+    _PromptSpec(
+      icon: Icons.account_tree_outlined,
+      title: 'Draft an outline',
+      subtitle:
+          'Organize concepts, documents, or planned projects into structured sections.',
+      prompt: 'Help me draft a clear outline for a project or piece of writing.',
+    ),
+    _PromptSpec(
+      icon: Icons.lightbulb_outline_rounded,
+      title: 'Explore a question',
+      subtitle:
+          'Delve into specific topics, research inquiries, or complex problem spaces.',
+      prompt:
+          'Help me explore this topic in depth and find reliable sources if current information is needed.',
+    ),
+    _PromptSpec(
+      icon: Icons.chat_bubble_outline_rounded,
+      title: 'General inquiry',
+      subtitle:
+          'Start an open conversation, ask any query, or begin collaborative drafting.',
+      prompt: 'I have a question. Help me think it through.',
+    ),
+  ];
 
   @override
   Widget build(BuildContext context) {
+    final c = DiyaTokens.of(context);
     final theme = Theme.of(context);
     return LayoutBuilder(
       builder: (context, bounds) {
+        final wide = bounds.maxWidth >= 700;
         return SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(
-            horizontal: DiyaSpacing.s6,
-            vertical: DiyaSpacing.s3,
+          padding: EdgeInsets.symmetric(
+            horizontal: wide ? DiyaSpacing.s6 : DiyaSpacing.s4,
+            vertical: DiyaSpacing.s5,
           ),
           child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: bounds.maxHeight - 24),
+            constraints: BoxConstraints(minHeight: bounds.maxHeight - 48),
             child: Center(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 700),
+                constraints: const BoxConstraints(maxWidth: 880),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const VoiceMarkGlow(size: 54),
-                        const SizedBox(width: DiyaSpacing.s3),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: DiyaSpacing.s3,
-                            vertical: DiyaSpacing.s2,
+                    const LampOrb(size: 124, active: true),
+                    const SizedBox(height: DiyaSpacing.s3),
+                    DiyaPill(
+                      background: c.accentBright.withValues(alpha: .08),
+                      borderColor: c.accentBright.withValues(alpha: .3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          StatusDot(color: c.accentBright, size: 5, glow: true),
+                          const SizedBox(width: 7),
+                          MonoLabel(
+                            'Local model · ready',
+                            color: c.accentBright,
+                            size: 10,
+                            letterSpacing: 1.4,
                           ),
-                          decoration: BoxDecoration(
-                            color: DiyaTokens.of(context).tealSoft,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.lock_outline_rounded,
-                                size: 14,
-                                color: DiyaTokens.of(context).teal,
-                              ),
-                              const SizedBox(width: DiyaSpacing.s1),
-                              Text(
-                                'Private and on this device',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: DiyaTokens.of(context).teal,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: DiyaSpacing.s4),
-                    Text(
-                      "Welcome, Kamalesh.\nI'm here to help.",
-                      style: theme.textTheme.displaySmall,
-                    ),
-                    const SizedBox(height: DiyaSpacing.s2 + 2),
-                    Text(
-                      "I'm Diya, your personal assistant. Talk to me naturally; "
-                      'I can help you understand information, plan next steps, '
-                      'and work through problems with you.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: DiyaTokens.of(context).muted,
+                        ],
                       ),
                     ),
-                    const SizedBox(height: DiyaSpacing.s3),
+                    SizedBox(height: wide ? DiyaSpacing.s5 : DiyaSpacing.s4),
                     Text(
-                      "What I'm here to do for you",
-                      style: theme.textTheme.titleMedium,
-                    ),
-                    const SizedBox(height: DiyaSpacing.s1),
-                    LayoutBuilder(
-                      builder: (context, responsibilityBounds) {
-                        final wide = responsibilityBounds.maxWidth >= 620;
-                        const items = <(IconData, String)>[
-                          (
-                            Icons.search_rounded,
-                            'Find and explain information from your indexed files and saved memories.',
+                      'Where would you like to begin?',
+                      textAlign: TextAlign.center,
+                      style: (wide
+                              ? theme.textTheme.displayLarge
+                              : theme.textTheme.displaySmall)
+                          ?.copyWith(
+                            fontSize: wide ? 48 : 30,
+                            height: wide ? 1.15 : 1.25,
+                            letterSpacing: wide ? -1.5 : -.8,
                           ),
-                          (
-                            Icons.lightbulb_outline_rounded,
-                            'Answer questions, explain ideas, and help plan or think through decisions.',
-                          ),
-                          (
-                            Icons.notifications_none_rounded,
-                            'Help with reminders and voice features when they are available.',
-                          ),
-                          (
-                            Icons.code_rounded,
-                            "Search and read Diya's project code when you ask; I cannot edit or delete it.",
-                          ),
-                        ];
-                        if (!wide) {
-                          return Column(
-                            children: [
-                              for (final item in items)
-                                _Responsibility(icon: item.$1, text: item.$2),
-                            ],
-                          );
-                        }
-                        final width =
-                            (responsibilityBounds.maxWidth - DiyaSpacing.s5) /
-                            2;
-                        return Wrap(
-                          spacing: DiyaSpacing.s5,
-                          children: [
-                            for (final item in items)
-                              SizedBox(
-                                width: width,
-                                child: _Responsibility(
-                                  icon: item.$1,
-                                  text: item.$2,
-                                ),
-                              ),
-                          ],
-                        );
-                      },
                     ),
                     const SizedBox(height: DiyaSpacing.s3),
-                    Text(
-                      'A few ways to begin',
-                      style: theme.textTheme.titleMedium,
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 620),
+                      child: Text(
+                        'Local model and saved data are used first; web research '
+                        'can access the internet when requested or needed.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: c.muted,
+                          fontSize: wide ? 15 : 13.5,
+                          height: 1.6,
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: DiyaSpacing.s2),
-                    LayoutBuilder(
-                      builder: (context, suggestionsBounds) {
-                        final wide = suggestionsBounds.maxWidth >= 620;
-                        final width = wide
-                            ? (suggestionsBounds.maxWidth -
-                                      DiyaSpacing.s2 * 2) /
-                                  3
-                            : suggestionsBounds.maxWidth;
-                        return Wrap(
-                          spacing: DiyaSpacing.s2,
-                          runSpacing: DiyaSpacing.s2,
-                          children: [
-                            SizedBox(
-                              width: width,
-                              child: _Suggestion(
-                                icon: Icons.calendar_month_outlined,
-                                title: 'Plan my study time',
-                                subtitle: 'A plan that fits my day',
-                                onTap: () => onPrompt(
-                                  'Help me make a simple study plan.',
-                                ),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _Suggestion(
-                                icon: Icons.auto_awesome_outlined,
-                                title: 'Explain a topic',
-                                subtitle: 'Make a tricky idea feel simple',
-                                onTap: () => onPrompt(
-                                  'Explain photosynthesis in simple words.',
-                                ),
-                              ),
-                            ),
-                            SizedBox(
-                              width: width,
-                              child: _Suggestion(
-                                icon: Icons.description_outlined,
-                                title: 'Read a document',
-                                subtitle: 'Ask about a PDF or image',
-                                onTap: onAttach,
-                              ),
-                            ),
-                          ],
-                        );
-                      },
+                    SizedBox(height: wide ? DiyaSpacing.s6 : DiyaSpacing.s5),
+                    _PromptGrid(prompts: _prompts, onPrompt: onPrompt),
+                    const SizedBox(height: DiyaSpacing.s5),
+                    _MountRow(
+                      indexedChunks: indexedChunks,
+                      onAttach: onAttach,
                     ),
                     if (voiceReady) ...[
                       const SizedBox(height: DiyaSpacing.s4),
                       Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
                             Icons.mic_none_rounded,
                             size: 14,
-                            color: DiyaTokens.of(context).faint,
+                            color: c.faint,
                           ),
                           const SizedBox(width: DiyaSpacing.s2),
-                          Text(
-                            'Voice is ready — tap the mic in the composer to talk to Diya.',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: DiyaTokens.of(context).faint,
+                          Flexible(
+                            child: Text(
+                              'Voice is ready — tap the mic to talk to Diya.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: c.faint,
+                                fontSize: 12,
+                              ),
                             ),
                           ),
                         ],
@@ -220,46 +163,44 @@ class WelcomeView extends StatelessWidget {
   }
 }
 
-class _Responsibility extends StatelessWidget {
-  const _Responsibility({required this.icon, required this.text});
+class _PromptGrid extends StatelessWidget {
+  const _PromptGrid({required this.prompts, required this.onPrompt});
 
-  final IconData icon;
-  final String text;
+  final List<_PromptSpec> prompts;
+  final ValueChanged<String> onPrompt;
 
   @override
   Widget build(BuildContext context) {
-    final tokens = DiyaTokens.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 16, color: tokens.teal),
-          const SizedBox(width: DiyaSpacing.s2),
-          Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: tokens.muted, height: 1.4),
-            ),
-          ),
-        ],
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 620 ? 2 : 1;
+        final width = columns == 2
+            ? (constraints.maxWidth - DiyaSpacing.s3) / 2
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: DiyaSpacing.s3,
+          runSpacing: DiyaSpacing.s3,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final prompt in prompts)
+              SizedBox(
+                width: width,
+                child: _PromptCard(
+                  spec: prompt,
+                  onTap: () => onPrompt(prompt.prompt),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
 
-class _Suggestion extends StatelessWidget {
-  const _Suggestion({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
+class _PromptCard extends StatelessWidget {
+  const _PromptCard({required this.spec, required this.onTap});
 
-  final IconData icon;
-  final String title;
-  final String subtitle;
+  final _PromptSpec spec;
   final VoidCallback onTap;
 
   @override
@@ -267,59 +208,137 @@ class _Suggestion extends StatelessWidget {
     final c = DiyaTokens.of(context);
     return Material(
       color: c.surface,
-      borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(DiyaSpacing.rLg),
+        side: BorderSide(color: c.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
+        hoverColor: c.surfaceHigh.withValues(alpha: .6),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 64),
-          padding: const EdgeInsets.symmetric(
-            horizontal: DiyaSpacing.s3,
-            vertical: DiyaSpacing.s2 + 2,
-          ),
-          decoration: BoxDecoration(
-            border: Border.all(color: c.border),
-            borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
-          ),
-          child: Row(
+          constraints: const BoxConstraints(minHeight: 150),
+          padding: const EdgeInsets.all(DiyaSpacing.s5 - 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: c.tealSoft,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(icon, color: c.teal, size: 18),
-              ),
-              const SizedBox(width: DiyaSpacing.s3),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: c.text,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
+              Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: c.surfaceHigh,
+                      borderRadius: BorderRadius.circular(DiyaSpacing.rSm + 2),
+                      border: Border.all(color: c.hairline),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.muted, fontSize: 12),
-                    ),
-                  ],
+                    child: Icon(spec.icon, color: c.teal, size: 18),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.arrow_outward_rounded,
+                    color: c.faint,
+                    size: 16,
+                  ),
+                ],
+              ),
+              const SizedBox(height: DiyaSpacing.s4),
+              Text(
+                spec.title,
+                style: TextStyle(
+                  color: c.text,
+                  fontSize: 17,
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -.2,
                 ),
               ),
-              Icon(Icons.arrow_outward_rounded, color: c.faint, size: 14),
+              const SizedBox(height: 6),
+              Text(
+                spec.subtitle,
+                style: TextStyle(
+                  color: c.muted,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+class _MountRow extends StatelessWidget {
+  const _MountRow({required this.indexedChunks, required this.onAttach});
+
+  final int indexedChunks;
+  final VoidCallback onAttach;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = DiyaTokens.of(context);
+    return Wrap(
+      spacing: DiyaSpacing.s2,
+      runSpacing: DiyaSpacing.s2,
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        MonoLabel('RAG mounts', color: c.faint, size: 10, letterSpacing: 1.6),
+        DiyaPill(
+          background: c.surface,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.folder_outlined, size: 13, color: c.faint),
+              const SizedBox(width: 6),
+              Text(
+                indexedChunks == 0
+                    ? 'No local chunks indexed'
+                    : '$indexedChunks indexed chunks',
+                style: TextStyle(color: c.muted, fontSize: 11.5),
+              ),
+              const SizedBox(width: 6),
+              StatusDot(
+                color: indexedChunks > 0 ? c.teal : c.faint,
+                size: 5,
+              ),
+            ],
+          ),
+        ),
+        DiyaPill(
+          onTap: onAttach,
+          background: c.surface,
+          borderColor: c.hairlineStrong,
+          tooltip: 'Attach a document to this chat',
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.add_rounded, size: 13, color: c.muted),
+              const SizedBox(width: 4),
+              Text(
+                'Mount files',
+                style: TextStyle(color: c.muted, fontSize: 11.5),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PromptSpec {
+  const _PromptSpec({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.prompt,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String prompt;
 }

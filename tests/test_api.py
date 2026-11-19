@@ -1,6 +1,7 @@
 import base64
 import dataclasses
 import json
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -31,8 +32,11 @@ class FakeEngine:
         self.fail = fail
         self.last_query = None
 
-    def query(self, question, top_k=None, deep_think=False):
-        self.last_query = {"question": question, "top_k": top_k, "deep_think": deep_think}
+    def query(self, question, top_k=None, deep_think=False, history=None,
+              savage=False, hacking=False):
+        self.last_query = {"question": question, "top_k": top_k,
+                           "deep_think": deep_think, "savage": savage,
+                           "hacking": hacking}
         if self.fail == "down":
             raise OllamaDown("unreachable")
         if self.fail == "model_error":
@@ -42,7 +46,8 @@ class FakeEngine:
             sources=[Source(file="chat.txt", snippet="the venue is...", score=0.8)],
             timing={"retrieve_ms": 5, "generate_ms": 900, "tokens": 40, "tok_per_s": 44.0})
 
-    def query_stream(self, question, top_k=None, deep_think=False):
+    def query_stream(self, question, top_k=None, deep_think=False, history=None,
+                     savage=False, hacking=False):
         yield {"type": "delta", "text": "The venue "}
         yield {"type": "delta", "text": "is the old library."}
         yield {"type": "final", "sources": [{"file": "chat.txt", "snippet": "s", "score": 0.8}],
@@ -60,6 +65,40 @@ def test_health():
     assert body["status"] == "ok"
     assert body["indexed_chunks"] == 42
     assert body["voice"]["vad"]["silence_ms"] == 700
+
+
+def test_main_refuses_non_loopback_plain_http_bind(monkeypatch):
+    import brain.api as api_module
+
+    settings = dataclasses.replace(get_settings(), api_host="0.0.0.0")
+    monkeypatch.setattr(api_module, "get_settings", lambda: settings)
+
+    with pytest.raises(SystemExit, match="refuses to expose HTTP Basic credentials"):
+        api_module.main()
+
+
+def test_cross_origin_mutations_are_rejected_but_same_origin_is_allowed():
+    client = make_client(engine=FakeEngine())
+    blocked = client.post("/query", json={"question": "hello"},
+                          headers={"Origin": "https://attacker.example"})
+    assert blocked.status_code == 403
+    allowed = client.post("/query", json={"question": "hello"},
+                          headers={"Origin": "http://testserver"})
+    assert allowed.status_code == 200
+
+
+def test_failed_admin_login_is_throttled():
+    import dataclasses
+
+    settings = dataclasses.replace(get_settings(), admin_password=TEST_ADMIN_PASSWORD)
+    client = TestClient(create_app(settings=settings, engine=FakeEngine()))
+    bad_token = base64.b64encode(
+        f"{settings.admin_username}:wrong-password".encode("utf-8")).decode("ascii")
+    responses = [client.get("/", headers={"Authorization": f"Basic {bad_token}"})
+                 for _ in range(11)]
+    assert all(response.status_code == 401 for response in responses[:10])
+    assert responses[-1].status_code == 429
+    assert responses[-1].headers["Retry-After"] == "60"
 
 
 def test_unconfigured_live_claim_check_does_not_generate_uncited_answer(tmp_path, monkeypatch):
@@ -149,7 +188,8 @@ def test_static_research_falls_back_to_wikipedia_without_search_key(tmp_path, mo
                         tts_engine="off", stt_engine="off")
     client = make_client(settings=settings, engine=FakeEngine())
 
-    response = client.post("/query", json={"question": "What is retrieval-augmented generation?"})
+    response = client.post("/query", json={
+        "question": "Research: what is retrieval-augmented generation?"})
 
     assert response.status_code == 200
     assert "[Reference](https://en.wikipedia.org/wiki/Example)" in response.json()["answer"]
@@ -180,11 +220,44 @@ def test_configured_tavily_is_selected_for_general_web_research(tmp_path, monkey
                         tts_engine="off", stt_engine="off")
     client = make_client(settings=settings, engine=FakeEngine())
 
-    response = client.post("/query", json={"question": "What is retrieval-augmented generation?"})
+    response = client.post("/query", json={
+        "question": "Research: what is retrieval-augmented generation?"})
 
     assert response.status_code == 200
     assert response.json()["answer"] == "No usable source excerpts."
     assert isinstance(observed[0], TavilySearchProvider)
+
+
+def test_ai_update_research_uses_configured_newsapi_instead_of_rss(tmp_path, monkeypatch):
+    import brain.api as api_module
+    from brain.research import NewsApiSearchProvider
+
+    observed = []
+
+    class FakeResearch:
+        def __init__(self, provider):
+            observed.append(provider)
+
+        def retrieve(self, query, limit=5):
+            assert "official AI coding assistant release notes" in query
+            assert limit == 10
+            return []
+
+        def summarize(self, _query, _sources, _llm):
+            return {"summary": "No verified full-page sources.", "citations": [],
+                    "possible_conflicts": []}
+
+    monkeypatch.setattr(api_module, "WebResearch", FakeResearch)
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        web_search_provider="newsapi", news_api_key="configured-secret",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+
+    response = client.post("/query", json={
+        "question": "Find recent updates to AI coding assistants from the last 30 days."})
+
+    assert response.status_code == 200
+    assert isinstance(observed[0], NewsApiSearchProvider)
 
 
 def test_latest_update_is_not_misrouted_to_news(tmp_path):
@@ -209,6 +282,43 @@ def test_stream_latest_update_is_not_misrouted_to_news(tmp_path):
     assert response.status_code == 200
     assert "Latest update:" in response.text
     assert "NewsAPI" not in response.text
+
+
+@pytest.mark.parametrize("endpoint", ["/query", "/query/stream"])
+def test_web_search_followup_uses_previous_answer_context(
+        endpoint, tmp_path, monkeypatch):
+    import brain.api as api_module
+    from brain.llm import ChatResult
+
+    class FollowupLLM:
+        messages = None
+
+        def chat(self, messages, **_kwargs):
+            self.messages = messages
+            return ChatResult(
+                "The search described Cline as an open-source coding assistant and said it supports multi-step coding tasks.",
+                "", 22, 24.0)
+
+    llm = FollowupLLM()
+    monkeypatch.setattr(api_module, "create_llm_provider", lambda _settings: llm)
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    previous_search = (
+        "Recent headlines from web search:\n"
+        "- [Cline overview](https://example.com/cline)\n"
+        "  Cline is an open-source AI coding assistant that can edit files and complete multi-step tasks."
+    )
+
+    response = client.post(endpoint, json={
+        "question": "What did u learn from this websearch?",
+        "history": [{"role": "assistant", "content": previous_search}],
+    })
+
+    assert response.status_code == 200
+    answer = response.json()["answer"] if endpoint == "/query" else response.text
+    assert "multi-step coding tasks" in answer
+    assert "Cline is an open-source AI coding assistant" in llm.messages[1]["content"]
 
 
 def test_live_research_response_uses_only_returned_https_citations(tmp_path, monkeypatch):
@@ -422,7 +532,7 @@ def test_query_ok_and_forwards_flags():
     body = r.json()
     assert "old library" in body["answer"]
     assert body["sources"][0]["file"] == "chat.txt"
-    assert eng.last_query == {"question": "Where is the venue in my notes?", "top_k": 3, "deep_think": True}
+    assert eng.last_query == {"question": "Where is the venue in my notes?", "top_k": 3, "deep_think": True, "savage": False, "hacking": False}
 
 
 def test_query_validation_error():
@@ -468,7 +578,8 @@ def test_stream_emits_sse_events():
 
 def test_stream_ollama_error_emits_error_event():
     class BrokenEng(FakeEngine):
-        def query_stream(self, question, top_k=None, deep_think=False):
+        def query_stream(self, question, top_k=None, deep_think=False,
+                         history=None, savage=False, hacking=False):
             yield {"type": "delta", "text": "partial"}
             raise OllamaError("model x returned 500")
 
@@ -640,3 +751,246 @@ def test_caretaker_reminder_api_rejects_timezone_free_times(tmp_path):
         "remind_at": "2026-10-21T09:00:00",
     })
     assert response.status_code == 422
+
+
+def test_query_reports_savage_mode_from_message(tmp_path):
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    enabled = client.post("/query", json={"question": "this is fucking broken"})
+    assert enabled.status_code == 200
+    assert enabled.json()["savage"] is True
+
+    disabled = client.post("/query", json={
+        "question": "sorry",
+        "history": [{"role": "user", "content": "this is fucking broken"}],
+    })
+    assert disabled.status_code == 200
+    assert disabled.json()["savage"] is False
+
+
+def test_query_stream_emits_mode_before_answer(tmp_path):
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    with client.stream("POST", "/query/stream",
+                       json={"question": "fucking hell"}) as response:
+        lines = [line for line in response.iter_lines() if line.startswith("data:")]
+    first = json.loads(lines[0][len("data:"):].strip())
+    assert first == {"type": "mode", "savage": True, "hacking": False}
+    events = [json.loads(line[len("data:"):].strip()) for line in lines]
+    assert any(event.get("type") == "delta" for event in events)
+
+
+def test_query_forwards_hacking_mode_override():
+    eng = FakeEngine()
+    client = make_client(engine=eng)
+    r = client.post("/query", json={
+        "question": "Walk me through the PortSwigger SQL injection lab.",
+        "hacking": True,
+    })
+    assert r.status_code == 200
+    assert r.json()["hacking"] is True
+    assert eng.last_query["hacking"] is True
+
+
+def test_stream_mode_event_reports_hacking_override(tmp_path):
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    with client.stream("POST", "/query/stream",
+                       json={"question": "Explain how a lab SQL injection works.",
+                             "hacking": True}) as response:
+        lines = [line for line in response.iter_lines() if line.startswith("data:")]
+    first = json.loads(lines[0][len("data:"):].strip())
+    assert first == {"type": "mode", "savage": False, "hacking": True}
+
+
+def test_hacking_learning_question_routes_to_web_resources():
+    from brain.api import _hacking_learning_resources, _is_security_learning_question
+    question = "can I learn more about hacking skill in internet"
+    assert _is_security_learning_question(question)
+    answer = _hacking_learning_resources()
+    for platform in ("portswigger.net/web-security", "tryhackme.com",
+                     "picoctf.org", "overthewire.org/wargames",
+                     "hackthebox.com", "owasp.org"):
+        assert platform in answer
+    assert "written permission" in answer.lower()
+
+
+def test_only_teach_intent_questions_get_the_beginner_lesson():
+    from brain.api import _asks_to_be_taught, _is_security_learning_question
+    assert _asks_to_be_taught("teach me sql injection step by step")
+    assert _asks_to_be_taught("where can I learn penetration testing")
+    assert _asks_to_be_taught("can I learn more about hacking skill in internet")
+    assert _is_security_learning_question("what labs should I use for penetration testing")
+    assert not _asks_to_be_taught("what labs should I use for penetration testing")
+    assert not _asks_to_be_taught("write a training plan for incident response")
+    assert not _asks_to_be_taught("explain how OWASP top ten risks map to fixes")
+
+
+def test_hacking_prompt_requires_self_generated_step_lessons():
+    from brain.persona import HACKING_PROMPT
+    text = HACKING_PROMPT.lower()
+    assert "numbered lab instructions" in text
+    assert "written permission" in text
+    assert "on a new line" in text
+    assert "never label lesson sections with numbers" in text
+    assert "brevity rule does not apply" in text
+
+
+def test_hacking_teach_request_is_answered_by_the_model_itself(tmp_path):
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    with client.stream("POST", "/query/stream",
+                       json={"question": "teach me sql injection step by step",
+                             "hacking": True}) as response:
+        lines = [line for line in response.iter_lines() if line.startswith("data:")]
+    events = [json.loads(line[len("data:"):].strip()) for line in lines]
+    assert events[0] == {"type": "mode", "savage": False, "hacking": True}
+    answer = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
+    assert answer == "The venue is the old library."
+
+
+def test_hacking_teach_request_passes_hacking_to_the_engine():
+    eng = FakeEngine()
+    client = make_client(engine=eng)
+    r = client.post("/query", json={"question": "teach me sql injection step by step",
+                                    "hacking": True})
+    assert r.status_code == 200
+    assert r.json()["answer"].startswith("The venue is the old library")
+    assert eng.last_query["hacking"] is True
+
+
+def test_sql_teach_request_without_hacking_uses_the_normal_model_path(tmp_path):
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+    with client.stream("POST", "/query/stream",
+                       json={"question": "teach me sql injection step by step"}) as response:
+        lines = [line for line in response.iter_lines() if line.startswith("data:")]
+    events = [json.loads(line[len("data:"):].strip()) for line in lines]
+    answer = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
+    assert answer == "The venue is the old library."
+
+
+class FakeVoiceTts:
+    def synthesize(self, text):
+        return ("WAV:" + text).encode()
+
+
+class FakeVoiceStt:
+    supported_languages = ["en"]
+
+    def __init__(self, text="where is the venue"):
+        self.text = text
+
+    def transcribe(self, _audio, language=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(text=self.text, confidence=0.9,
+                               language=language or "en")
+
+
+def _voice_settings(tmp_path):
+    return Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                    tts_engine="off", stt_engine="off",
+                    admin_password=TEST_ADMIN_PASSWORD, voice_warmup=False)
+
+
+def _pcm(level=0.3, samples=320):
+    value = int(level * 32767)
+    return value.to_bytes(2, "little", signed=True) * samples
+
+
+def _collect_until(ws, kinds):
+    events = []
+    while True:
+        event = ws.receive_json()
+        events.append(event)
+        if event["type"] in kinds:
+            return events
+
+
+def test_voice_session_token_is_single_use(tmp_path):
+    client = make_client(settings=_voice_settings(tmp_path),
+                         engine=FakeEngine(), tts=FakeVoiceTts(),
+                         stt=FakeVoiceStt())
+    first = client.post("/voice/session/token")
+    assert first.status_code == 200
+    token = first.json()["token"]
+    assert first.json()["wake_model"] is True or first.json()["wake_model"] is False
+
+    from starlette.websockets import WebSocketDisconnect
+    with client.websocket_connect(f"/voice/session?token={token}") as ws:
+        ws.send_json({"type": "hello", "partials": False})
+        assert _collect_until(ws, {"status"})[0]["type"] in {"ready", "status"}
+        ws.send_json({"type": "close"})
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect(f"/voice/session?token={token}") as ws:
+            ws.receive_json()
+    assert closed.value.code == 4401
+
+
+def test_voice_session_rejects_hello_without_a_token(tmp_path):
+    from starlette.websockets import WebSocketDisconnect
+
+    client = make_client(settings=_voice_settings(tmp_path),
+                         engine=FakeEngine(), tts=FakeVoiceTts(),
+                         stt=FakeVoiceStt())
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/voice/session?token=bogus") as ws:
+            ws.receive_json()
+    assert closed.value.code == 4401
+
+
+def test_voice_session_streams_a_spoken_turn(tmp_path):
+    client = make_client(settings=_voice_settings(tmp_path),
+                         engine=FakeEngine(), tts=FakeVoiceTts(),
+                         stt=FakeVoiceStt())
+    token = client.post("/voice/session/token").json()["token"]
+    with client.websocket_connect(f"/voice/session?token={token}") as ws:
+        ws.send_json({"type": "hello", "language": "en",
+                      "hands_free": False, "partials": False})
+        ready = ws.receive_json()
+        assert ready == {"type": "ready", "wake": False, "hands_free": False}
+        assert ws.receive_json() == {"type": "status", "text": "listening"}
+
+        for _ in range(20):
+            ws.send_bytes(_pcm())
+        for _ in range(45):
+            ws.send_bytes(b"\x00" * 640)
+
+        events = _collect_until(ws, {"final"})
+        kinds = [event["type"] for event in events]
+        assert "transcript" in kinds
+        assert "delta" in kinds
+        assert kinds.count("audio") == 1
+        transcript = next(event for event in events if event["type"] == "transcript")
+        assert transcript["text"] == "where is the venue"
+        final = events[-1]
+        assert final["sources"] == [{"file": "chat.txt", "snippet": "s",
+                                     "score": 0.8}]
+        assert final["timing"]["transcribe_ms"] >= 0
+        assert final["timing"]["time_to_first_audio_ms"] is not None
+        after = _collect_until(ws, {"status"})
+        assert after[-1] == {"type": "status", "text": "idle"}
+        ws.send_json({"type": "close"})
+
+
+def test_voice_session_close_message_interrupts_without_a_final(tmp_path):
+    client = make_client(settings=_voice_settings(tmp_path),
+                         engine=FakeEngine(), tts=FakeVoiceTts(),
+                         stt=FakeVoiceStt())
+    token = client.post("/voice/session/token").json()["token"]
+    with client.websocket_connect(f"/voice/session?token={token}") as ws:
+        ws.send_json({"type": "hello", "hands_free": True, "partials": False})
+        ws.receive_json()
+        ws.receive_json()
+        for _ in range(20):
+            ws.send_bytes(_pcm())
+        for _ in range(45):
+            ws.send_bytes(b"\x00" * 640)
+        events = _collect_until(ws, {"final"})
+        assert any(event["type"] == "audio" for event in events)
+        ws.send_json({"type": "close"})

@@ -6,6 +6,7 @@ import re
 
 
 _BOUNDARY = re.compile(r"(?<=[.!?])(?:[\"')\]]*)\s+")
+_CLAUSE = re.compile(r"(?<=[,;:])(?:[\"')\]]*)\s+")
 _URL = re.compile(r"\b(?:https?://|www\.)\S+", re.IGNORECASE)
 
 
@@ -54,12 +55,16 @@ def clean_speech_text(text: str) -> str:
 class SpeechSegmenter:
     """Buffer streamed text until a phrase boundary, with a bounded segment size."""
 
-    def __init__(self, max_chars: int = 280):
+    def __init__(self, max_chars: int = 280, first_clause_chars: int = 70):
         if max_chars < 40:
             raise ValueError("max_chars must be at least 40")
+        if first_clause_chars < 40:
+            raise ValueError("first_clause_chars must be at least 40")
         self.max_chars = max_chars
+        self.first_clause_chars = min(first_clause_chars, max_chars)
         self._buffer = ""
         self._discarding = False
+        self._first_segment_sent = False
 
     def feed(self, text: str, *, final: bool = False) -> list[str]:
         if self._discarding:
@@ -89,6 +94,14 @@ class SpeechSegmenter:
                     cut = later.end() if later else None
             in_code = self._buffer.count("```") % 2 == 1
             if (cut is None and not in_code and "```" not in self._buffer
+                    and not self._first_segment_sent):
+                for match in _CLAUSE.finditer(self._buffer):
+                    if match.end() > self.first_clause_chars + 20:
+                        break
+                    if match.end() >= 45:
+                        cut = match.end()
+                        break
+            if (cut is None and not in_code and "```" not in self._buffer
                     and len(self._buffer) > self.max_chars):
                 whitespace = self._buffer.rfind(" ", 0, self.max_chars + 1)
                 if whitespace > 0:
@@ -102,6 +115,7 @@ class SpeechSegmenter:
             spoken = clean_speech_text(chunk)
             if spoken:
                 segments.append(spoken)
+                self._first_segment_sent = True
         if len(self._buffer) > self.max_chars * 4:
             self._buffer = ""
             self._discarding = True

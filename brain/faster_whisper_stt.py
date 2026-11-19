@@ -59,6 +59,10 @@ class FasterWhisperEngine:
                         f"Could not load the local Faster-Whisper model: {exc}") from exc
             return self._model
 
+    def warm_up(self) -> None:
+        """Load the CTranslate2 model before the first request."""
+        self._load_model()
+
     def transcribe(self, wav_bytes: bytes, language: str | None = None) -> Transcript:
         requested = normalize_language(language)
         try:

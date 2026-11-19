@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -8,6 +9,7 @@ import 'src/theme/diya_theme.dart';
 import 'src/theme/diya_tokens.dart';
 import 'src/widgets/admin_dialog.dart';
 import 'src/widgets/app_shell.dart';
+import 'src/widgets/boot_screen.dart';
 import 'src/widgets/connect_screen.dart';
 import 'src/widgets/memory_sheet.dart';
 import 'src/widgets/knowledge_sheet.dart';
@@ -17,7 +19,6 @@ import 'src/notifications/reminder_notifications.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await ReminderNotifications.instance.initialize();
   runApp(const DiyaApp());
 }
 
@@ -30,6 +31,31 @@ class DiyaApp extends StatefulWidget {
 
 class _DiyaAppState extends State<DiyaApp> {
   bool _dark = true;
+  bool _booted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _prepare();
+  }
+
+  Future<void> _prepare() async {
+    final minimum = Future<void>.delayed(const Duration(milliseconds: 1000));
+    try {
+      await ReminderNotifications.instance.initialize();
+    } catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'diya',
+          context: ErrorDescription('preparing reminder notifications'),
+        ),
+      );
+    }
+    await minimum;
+    if (mounted) setState(() => _booted = true);
+  }
 
   void _toggleTheme() => setState(() => _dark = !_dark);
 
@@ -51,10 +77,9 @@ class _DiyaAppState extends State<DiyaApp> {
         theme: buildDiyaTheme(Brightness.light),
         darkTheme: buildDiyaTheme(Brightness.dark),
         themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
-        home: DiyaHome(
-          themeModeIcon: _themeIcon,
-          onToggleTheme: _toggleTheme,
-        ),
+        home: _booted
+            ? DiyaHome(themeModeIcon: _themeIcon, onToggleTheme: _toggleTheme)
+            : const BootScreen(),
       ),
     );
   }
@@ -78,14 +103,19 @@ class DiyaHome extends StatefulWidget {
 
 class _DiyaHomeState extends State<DiyaHome> {
   late final ChatController _chat = ChatController();
-  late final VoiceController _voice = VoiceController(() => _chat.api);
+  late final VoiceController _voice = VoiceController(
+    () => _chat.api,
+    onLiveEvent: _chat.handleVoiceEvent,
+  );
   Timer? _reminderSyncTimer;
   Timer? _chatSyncDebounce;
+  StreamSubscription<Uint8List>? _voiceAudioSub;
   bool _syncingReminders = false;
 
   @override
   void initState() {
     super.initState();
+    _voiceAudioSub = _chat.voiceAudio.listen(_voice.enqueueSegment);
     _chat.addListener(_scheduleReminderSync);
     _scheduleReminderSync();
     _reminderSyncTimer = Timer.periodic(
@@ -99,6 +129,7 @@ class _DiyaHomeState extends State<DiyaHome> {
     _reminderSyncTimer?.cancel();
     _chatSyncDebounce?.cancel();
     _chat.removeListener(_scheduleReminderSync);
+    _voiceAudioSub?.cancel();
     _voice.dispose();
     _chat.dispose();
     super.dispose();
@@ -155,10 +186,8 @@ class _DiyaHomeState extends State<DiyaHome> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (context) => KnowledgeSheet(
-        api: api,
-        onChanged: () => _chat.refreshHealth(),
-      ),
+      builder: (context) =>
+          KnowledgeSheet(api: api, onChanged: () => _chat.refreshHealth()),
     );
   }
 

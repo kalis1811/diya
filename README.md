@@ -116,43 +116,23 @@ docker compose up -d mongodb
 uv run python -m brain.api
 ```
 
-On Windows, `run_diya.bat` prepares dependencies, asks you to set the admin
-login on first run, checks Ollama and the configured models, indexes files
-already in `data/raw/`, starts MongoDB when Docker is available, launches the
-API, and builds/opens the Flutter desktop client. Keep the API terminal open.
+On Windows, double-click `run_diya.bat` to prepare dependencies, set the admin
+login on first run, check Ollama and the configured models, index files already
+in `data/raw/`, start MongoDB when Docker is available, build the Flutter app,
+and open Diya. It starts the API when needed or reuses a healthy API already
+running on this computer. Keep the API terminal open while using Diya.
 The launcher prints the exact `ollama pull` commands if a required model is
 missing. You can also use the web UI at `http://127.0.0.1:8400/`.
 
-### Live-test Diya from a phone
+### Use Diya from a phone
 
-Run `run_diya.bat` on Windows and answer **Y** when it asks to allow phone
-access on the private Wi-Fi network. The launcher listens on the laptop's
-network interfaces and prints an address such as
-`http://192.168.1.20:8400`. Keep Windows Firewall enabled and allow port 8400
-only on the Private profile and LocalSubnet.
-Keep the laptop and phone on the same private Wi-Fi. If Windows Firewall asks,
-allow access on **Private networks**. In the Flutter app on the phone, enter
-the printed address in **Server address**, sign in with the Diya owner login,
-then enable voice conversation and tap the microphone. Voice input and output
-must show ready in the app. Keep the laptop, Diya API, and local model service
-running during the test.
-
-If the phone says the site cannot be reached, first open
-`http://127.0.0.1:8400/health` on the laptop. If that works, run `ipconfig`
-on the laptop and test `http://<Wi-Fi-IPv4-address>:8400/health` on the phone.
-Use the IPv4 address from the Wi-Fi adapter, keep both devices on the same
-private Wi-Fi, and temporarily turn off phone mobile data/VPN. If the phone
-still cannot reach it, open PowerShell as Administrator and add a private
-network firewall rule:
-
-```powershell
-New-NetFirewallRule -DisplayName "Diya API (private Wi-Fi)" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8400 -Profile Private -RemoteAddress LocalSubnet
-```
-
-Do not enable that rule for Public networks. A phone browser can load the HTTP
-page, but browsers may block microphone access on plain HTTP. Use the Flutter
-app for a LAN voice test, or use the HTTPS Tailscale address below for browser
-microphone access.
+The API stays bound to `127.0.0.1`; the launcher no longer opens port 8400 to
+the Wi-Fi network because Basic Auth over plain HTTP would expose credentials
+and chat data. For remote access, configure an HTTPS reverse proxy such as
+Tailscale Serve to forward to `http://127.0.0.1:8400`. Enter the HTTPS address
+shown by Tailscale in the Flutter app's **Server address** setting. Keep
+Tailscale connected on both devices, then enable voice conversation and tap
+the microphone. The API remains available locally while the PC is running.
 
 Launch the Android client from a connected device with these commands in
 `flutter_frontend`, or install the generated release APK manually:
@@ -164,7 +144,8 @@ flutter run -d <device-id>
 flutter build apk --release
 ```
 
-The Android emulator uses `http://10.0.2.2:8400`.
+The Android emulator uses `http://10.0.2.2:8400`, which forwards to the host's
+loopback API.
 
 For the phone-friendly web app, open Diya's Tailscale Serve HTTPS address on
 your phone while Tailscale is connected on both devices. The web client adapts
@@ -178,8 +159,8 @@ Diya's clients use a single-owner admin login. Choose a private password of at
 least 10 characters. The password is saved only in the ignored local `.env`
 file and is never printed. The admin username and password protect the UI and API;
 `/health` remains available to the local launcher. The API binds to
-`127.0.0.1` by default. Phone access through `run_diya.bat` is opt-in and listens
-on the laptop's network interfaces for that session.
+`127.0.0.1` only; the backend refuses a direct non-loopback HTTP bind. Use an
+HTTPS reverse proxy for remote clients.
 The launcher runs an API watchdog that restarts the server after an unexpected
 exit, with increasing delays if it keeps failing. Close the API window to stop
 the watchdog and server.
@@ -202,6 +183,13 @@ Invoke-RestMethod -Uri http://127.0.0.1:8400/query `
   -Method Post -ContentType 'application/json' `
   -Body '{"question":"What is in my notes?"}'
 ```
+
+Expensive endpoints have conservative in-process throttles per owner:
+chat (`/query` and `/query/stream` share one bucket) 60 requests per minute,
+voice input (`/voice/ask`, `/voice/ask/stream`, `/voice/session/token`)
+30 per minute, web research 10 per minute, knowledge uploads 10 per minute,
+and `/sentinel/scan` 3 per minute. A client over the limit gets `429` with a
+`Retry-After` header; nothing is queued or dropped silently.
 
 Upload a document to get a summary immediately, without adding it to the
 long-term RAG index. The `/read-file` endpoint accepts PDFs (including scanned
@@ -240,6 +228,31 @@ than guessing at events.
 You can also ask Diya to draft an email in chat; she asks for a recipient address
 if needed and saves an unsent Gmail draft for review. Diya does not send email,
 including when asked to send a saved draft.
+
+## Voice demo
+
+Everything in a voice turn runs on this computer: Faster-Whisper (or Vosk)
+speech recognition, the local Ollama model, and the local Piper voice. No audio
+or text is sent to a cloud service during a voice turn. If the speech models
+are not installed yet, follow [Optional voice support](#optional-voice-support)
+first.
+
+1. Double-click `run_diya.bat`. It builds the Flutter app, starts the local
+   API if one is not already running, and opens Diya. Keep the API terminal
+   open.
+2. Sign in, open the voice conversation screen, pick a language (**Auto**,
+   **English**, or **தமிழ்**), and tap the microphone. Tap again to send.
+3. The transcript appears first, then the answer streams in as text. Each
+   finished sentence is spoken while the rest of the answer is still being
+   generated. Starting a new turn or interrupting stops playback and cancels
+   the stream.
+
+English is the tested voice-input path. Tamil speech output works when the
+Tamil Piper voice is installed (see
+[`docs/voice-models.md`](docs/voice-models.md)); Tamil speech input was not
+validated with the small speech-recognition model. Measured latency (warm
+first audio roughly 3–5 seconds, cold roughly 15–17 seconds) and the test
+method are in [`docs/voice-latency.md`](docs/voice-latency.md).
 
 ## Optional voice support
 
@@ -425,6 +438,15 @@ For complex questions about its own code, Diya also has a read-only, scoped MCP
 inspector for source search and file reading; it excludes local data, secrets,
 runtime storage, dependencies, and build output. Its inventory tool can list
 project files and components to ground general improvement recommendations.
+
+## Sentinel security monitoring
+
+Diya can run a local, read-only Windows security monitor. It watches processes,
+network connections, persistence locations, and logon events, records findings
+with severity and confidence, and proposes fixes only when you ask it to —
+approval and execution stay owner-only, and Windows Defender and Firewall are
+never weakened. Enable it with `BRAIN_SENTINEL_ENABLED=on`, open **Sentinel
+security** in the sidebar, or see [the Sentinel guide](docs/sentinel.md).
 
 ## Current scope
 

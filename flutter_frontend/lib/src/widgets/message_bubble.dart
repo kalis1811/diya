@@ -4,14 +4,15 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../state/chat_controller.dart';
 import '../theme/diya_tokens.dart';
+import 'diya_primitives.dart';
 import 'source_sheet.dart';
-import 'voice_mark.dart';
 
-/// One chat turn: user bubble or Diya's markdown answer with actions.
+/// One chat turn: user card or Diya's answer panel with actions.
 class MessageBubble extends StatefulWidget {
   const MessageBubble({
     required this.message,
     required this.speakId,
+    this.modelLabel,
     this.ttsReady = false,
     this.speaking = false,
     this.onSpeak,
@@ -22,6 +23,7 @@ class MessageBubble extends StatefulWidget {
 
   final ChatMessage message;
   final String speakId;
+  final String? modelLabel;
   final bool ttsReady;
   final bool speaking;
   final VoidCallback? onSpeak;
@@ -55,37 +57,69 @@ class _MessageBubbleState extends State<MessageBubble>
 
   @override
   Widget build(BuildContext context) {
-    final c = DiyaTokens.of(context);
     final message = widget.message;
-    if (message.isUser) return _UserBubble(message: message);
+    if (message.isUser) return _UserCard(message: message);
+    final c = DiyaTokens.of(context);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: DiyaSpacing.s5 + 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const VoiceMark(size: 30),
-          const SizedBox(width: DiyaSpacing.s3),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: DiyaSpacing.contentMax - 60,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: DiyaSpacing.contentMax),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const LampOrb(size: 34, showRing: false),
+                const SizedBox(width: DiyaSpacing.s2 + 2),
+                MonoLabel('Diya', color: c.muted, size: 10.5),
+                if (widget.modelLabel != null) ...[
+                  const SizedBox(width: DiyaSpacing.s2),
+                  DiyaPill(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    background: Colors.transparent,
+                    child: MonoLabel(
+                      widget.modelLabel!,
+                      size: 9.5,
+                      letterSpacing: .4,
+                      uppercase: false,
+                      maxLines: 1,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: DiyaSpacing.s2 + 2),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(20, 18, 14, 8),
+              decoration: BoxDecoration(
+                color: c.surface,
+                borderRadius: BorderRadius.circular(DiyaSpacing.rLg),
+                border: Border.all(color: c.hairline),
+                boxShadow: [
+                  BoxShadow(
+                    color: c.shadow.withValues(alpha: .18),
+                    blurRadius: 30,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(left: 2, bottom: 6),
-                    child: Text(
-                      'Diya',
-                      style: TextStyle(color: c.faint, fontSize: 11),
-                    ),
-                  ),
                   _MarkdownAnswer(message: message, cursor: _cursor),
                   if (message.sources.isNotEmpty) ...[
-                    const SizedBox(height: DiyaSpacing.s2 + 2),
+                    const SizedBox(height: DiyaSpacing.s3),
+                    MonoLabel('Referenced context'),
+                    const SizedBox(height: DiyaSpacing.s2),
                     SourceChips(sources: message.sources),
                   ],
+                  const SizedBox(height: DiyaSpacing.s2),
+                  const Hairline(),
                   _ActionRow(
                     copied: _copied,
                     speaking: widget.speaking,
@@ -102,15 +136,15 @@ class _MessageBubbleState extends State<MessageBubble>
                 ],
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-class _UserBubble extends StatelessWidget {
-  const _UserBubble({required this.message});
+class _UserCard extends StatelessWidget {
+  const _UserCard({required this.message});
 
   final ChatMessage message;
 
@@ -119,32 +153,31 @@ class _UserBubble extends StatelessWidget {
     final c = DiyaTokens.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: DiyaSpacing.s5 + 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(
-                maxWidth: DiyaSpacing.contentMax - 60,
-              ),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: DiyaSpacing.s4,
-                  vertical: DiyaSpacing.s3,
-                ),
-                decoration: BoxDecoration(
-                  color: c.bubbleUser,
-                  borderRadius: BorderRadius.circular(DiyaSpacing.rMd)
-                      .copyWith(topRight: const Radius.circular(5)),
-                ),
-                child: SelectableText(
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 620),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+            decoration: BoxDecoration(
+              color: c.bubbleUser,
+              borderRadius: BorderRadius.circular(DiyaSpacing.rMd + 4),
+              border: Border.all(color: c.hairlineStrong),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MonoLabel('You', color: c.faint, size: 10),
+                const SizedBox(height: DiyaSpacing.s1 + 2),
+                SelectableText(
                   message.content,
-                  style: TextStyle(color: c.text, fontSize: 16, height: 1.55),
+                  style: TextStyle(color: c.text, fontSize: 16, height: 1.6),
                 ),
-              ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -160,31 +193,38 @@ class _MarkdownAnswer extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = DiyaTokens.of(context);
     final style = MarkdownStyleSheet(
-      p: TextStyle(color: c.text, fontSize: 16, height: 1.7),
-      h1: TextStyle(color: c.text, fontSize: 23, fontWeight: FontWeight.w700),
-      h2: TextStyle(color: c.text, fontSize: 19, fontWeight: FontWeight.w700),
+      p: TextStyle(color: c.text, fontSize: 15.5, height: 1.75),
+      h1: TextStyle(
+        color: c.text,
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -.3,
+      ),
+      h2: TextStyle(
+        color: c.text,
+        fontSize: 18,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -.2,
+      ),
       h3: TextStyle(color: c.text, fontSize: 16, fontWeight: FontWeight.w700),
       h4: TextStyle(color: c.text, fontSize: 15, fontWeight: FontWeight.w600),
       h5: TextStyle(color: c.text, fontSize: 14, fontWeight: FontWeight.w600),
       h6: TextStyle(color: c.muted, fontSize: 13, fontWeight: FontWeight.w600),
-      listBullet: TextStyle(color: c.teal, fontSize: 16),
+      listBullet: TextStyle(color: c.teal, fontSize: 15.5),
       listIndent: 20,
       blockSpacing: 10,
       a: TextStyle(color: c.teal, decoration: TextDecoration.none),
-      code: TextStyle(
-        color: c.accent,
-        backgroundColor: c.codeBg,
-        fontFamily: 'Consolas',
-        fontSize: 12.5,
-      ),
+      code: DiyaType.code(c.accent)
+          .copyWith(backgroundColor: c.codeBg, fontSize: 12.5),
       codeblockDecoration: BoxDecoration(
         color: c.codeBg,
-        borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
-        border: Border.all(color: c.border),
+        borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
+        border: Border.all(color: c.hairline),
       ),
-      codeblockPadding: const EdgeInsets.all(DiyaSpacing.s3),
+      codeblockPadding: const EdgeInsets.all(DiyaSpacing.s4),
       blockquoteDecoration: BoxDecoration(
         color: c.surfaceHigh,
+        borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
         border: Border(left: BorderSide(color: c.teal, width: 3)),
       ),
       blockquotePadding: const EdgeInsets.fromLTRB(
@@ -193,11 +233,11 @@ class _MarkdownAnswer extends StatelessWidget {
         DiyaSpacing.s3,
         DiyaSpacing.s2,
       ),
-      blockquote: TextStyle(color: c.muted, fontSize: 16, height: 1.6),
+      blockquote: TextStyle(color: c.muted, fontSize: 15.5, height: 1.65),
       horizontalRuleDecoration: BoxDecoration(
-        border: Border(top: BorderSide(color: c.border)),
+        border: Border(top: BorderSide(color: c.hairline)),
       ),
-      tableBorder: TableBorder.all(color: c.border),
+      tableBorder: TableBorder.all(color: c.hairline),
       tableHead: TextStyle(
         color: c.text,
         fontSize: 13.5,
@@ -278,72 +318,84 @@ class _ActionRow extends StatelessWidget {
     final helpfulEnabled =
         onHelpful != null && !streaming && !helpfulFeedbackSaved;
     final improveEnabled = onImprove != null && !streaming && !correctionSaved;
-    final disabled = c.faint.withValues(alpha: .55);
     return Padding(
-      padding: const EdgeInsets.only(top: DiyaSpacing.s2),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
         children: [
-          _ActionIcon(
-            tooltip: copied ? 'Copied' : 'Copy answer',
-            icon: copied ? Icons.check_rounded : Icons.copy_rounded,
-            color: copied ? c.success : c.muted,
-            onTap: onCopy,
-          ),
-          _ActionIcon(
-            tooltip: canSpeak
-                ? streaming
+          Flexible(
+            child: Wrap(
+              spacing: 2,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _ActionChip(
+                  label: copied ? 'Copied' : 'Copy',
+                  icon: copied ? Icons.check_rounded : Icons.copy_rounded,
+                  color: copied ? c.success : c.muted,
+                  tooltip: copied ? 'Copied' : 'Copy answer',
+                  onTap: onCopy,
+                ),
+                _ActionChip(
+                  label: speaking ? 'Stop' : 'Read aloud',
+                  icon: speaking ? Icons.stop_rounded : Icons.volume_up_rounded,
+                  color: speaking
+                      ? c.accent
+                      : speakingEnabled
+                      ? c.muted
+                      : c.faint.withValues(alpha: .55),
+                  tooltip: canSpeak
+                      ? streaming
+                            ? 'Available when the answer finishes'
+                            : speaking
+                            ? 'Stop speaking'
+                            : 'Speak aloud'
+                      : 'Voice output unavailable',
+                  onTap: speakingEnabled ? onSpeak : null,
+                ),
+                _ActionChip(
+                  label: 'Helpful',
+                  icon: helpfulFeedbackSaved
+                      ? Icons.thumb_up_alt_rounded
+                      : Icons.thumb_up_outlined,
+                  color: helpfulFeedbackSaved
+                      ? c.success
+                      : helpfulEnabled
+                      ? c.muted
+                      : c.faint.withValues(alpha: .55),
+                  tooltip: helpfulFeedbackSaved
+                      ? 'Thanks for the feedback'
+                      : onHelpful == null
+                      ? 'Feedback is unavailable right now'
+                      : streaming
                       ? 'Available when the answer finishes'
-                      : speaking
-                      ? 'Stop speaking'
-                      : 'Speak aloud'
-                : 'Voice output unavailable',
-            icon: speaking ? Icons.stop_rounded : Icons.volume_up_rounded,
-            color: speaking
-                ? c.accent
-                : speakingEnabled
-                ? c.muted
-                : disabled,
-            onTap: speakingEnabled ? onSpeak : null,
-          ),
-          _ActionIcon(
-            tooltip: helpfulFeedbackSaved
-                ? 'Thanks for the feedback'
-                : onHelpful == null
-                ? 'Feedback is unavailable right now'
-                : streaming
-                ? 'Available when the answer finishes'
-                : 'This answer was helpful',
-            icon: helpfulFeedbackSaved
-                ? Icons.thumb_up_alt_rounded
-                : Icons.thumb_up_outlined,
-            color: helpfulFeedbackSaved
-                ? c.success
-                : helpfulEnabled
-                ? c.muted
-                : disabled,
-            onTap: helpfulEnabled ? onHelpful : null,
-          ),
-          _ActionIcon(
-            tooltip: correctionSaved
-                ? 'Correction saved'
-                : onImprove == null
-                ? 'Corrections are unavailable right now'
-                : streaming
-                ? 'Available when the answer finishes'
-                : 'Teach Diya to improve future answers',
-            icon: correctionSaved
-                ? Icons.check_circle_outline_rounded
-                : Icons.tune_rounded,
-            color: correctionSaved
-                ? c.success
-                : improveEnabled
-                ? c.muted
-                : disabled,
-            onTap: improveEnabled ? onImprove : null,
+                      : 'This answer was helpful',
+                  onTap: helpfulEnabled ? onHelpful : null,
+                ),
+                _ActionChip(
+                  label: correctionSaved ? 'Taught' : 'Teach',
+                  icon: correctionSaved
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.tune_rounded,
+                  color: correctionSaved
+                      ? c.success
+                      : improveEnabled
+                      ? c.muted
+                      : c.faint.withValues(alpha: .55),
+                  tooltip: correctionSaved
+                      ? 'Correction saved'
+                      : onImprove == null
+                      ? 'Corrections are unavailable right now'
+                      : streaming
+                      ? 'Available when the answer finishes'
+                      : 'Teach Diya to improve future answers',
+                  onTap: improveEnabled ? onImprove : null,
+                ),
+              ],
+            ),
           ),
           if (meta.isNotEmpty) ...[
             const SizedBox(width: DiyaSpacing.s2),
-            Text(meta, style: TextStyle(color: c.faint, fontSize: 10.5)),
+            MonoLabel(meta, size: 9.5, letterSpacing: .4, uppercase: false),
           ],
         ],
       ),
@@ -351,24 +403,53 @@ class _ActionRow extends StatelessWidget {
   }
 }
 
-class _ActionIcon extends StatelessWidget {
-  const _ActionIcon({
-    required this.tooltip,
+class _ActionChip extends StatelessWidget {
+  const _ActionChip({
+    required this.label,
     required this.icon,
     required this.color,
+    required this.tooltip,
     required this.onTap,
   });
 
-  final String tooltip;
+  final String label;
   final IconData icon;
   final Color color;
+  final String tooltip;
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    tooltip: tooltip,
-    onPressed: onTap,
-    visualDensity: VisualDensity.compact,
-    icon: Icon(icon, size: 16, color: color),
-  );
+  Widget build(BuildContext context) {
+    final c = DiyaTokens.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const StadiumBorder(),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          hoverColor: c.surfaceHigh,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 15, color: color),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

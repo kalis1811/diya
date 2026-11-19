@@ -47,6 +47,36 @@ def test_chat_sends_think_and_num_predict_when_asked():
     assert captured["keep_alive"] == "5m"
 
 
+def test_chat_sends_num_ctx_when_configured():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": "ok"}, "eval_count": 1, "eval_duration": 1})
+
+    c = OllamaClient("http://fake", "phi4-mini",
+                     transport=httpx.MockTransport(handler), num_ctx=8192)
+    c.chat([{"role": "user", "content": "q"}], max_tokens=100)
+    assert captured["options"] == {"num_ctx": 8192, "num_predict": 100}
+
+
+def test_chat_retries_without_unsupported_thinking():
+    observed = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        observed.append(body["think"])
+        if body["think"]:
+            return httpx.Response(400, json={
+                "error": "model does not support thinking"})
+        return httpx.Response(200, json={"message": {"content": "answer"}})
+
+    client = make_client(handler)
+    assert client.chat([{"role": "user", "content": "q"}], think=True).text == "answer"
+    assert observed == [True, False]
+    assert client._thinking_unsupported is True
+
+
 def test_unreachable_raises_ollama_down():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("no server")
@@ -77,6 +107,24 @@ def test_chat_stream_yields_content_deltas():
 
     c = make_client(handler)
     assert list(c.chat_stream([{"role": "user", "content": "q"}])) == ["Hel", "lo"]
+
+
+def test_chat_stream_retries_without_unsupported_thinking():
+    observed = []
+    stream_body = json.dumps({"message": {"content": "answer"}, "done": True}) + "\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        observed.append(body["think"])
+        if body["think"]:
+            return httpx.Response(400, json={
+                "error": "model does not support thinking"})
+        return httpx.Response(200, content=stream_body.encode())
+
+    client = make_client(handler)
+    assert list(client.chat_stream([{"role": "user", "content": "q"}],
+                                   think=True)) == ["answer"]
+    assert observed == [True, False]
 
 
 def test_chat_malformed_json_raises_ollama_error():

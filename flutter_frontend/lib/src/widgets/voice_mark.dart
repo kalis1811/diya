@@ -5,10 +5,18 @@ import '../theme/diya_tokens.dart';
 /// The Diya lamp mark. Set [glowing] for the warm breathing-glow variant
 /// used on the welcome screen and while Diya is thinking.
 class VoiceMark extends StatelessWidget {
-  const VoiceMark({required this.size, this.glowing = false, super.key});
+  const VoiceMark({
+    required this.size,
+    this.glowing = false,
+    this.bare = false,
+    super.key,
+  });
 
   final double size;
   final bool glowing;
+
+  /// Paints only the lamp glyph, without the rounded surface behind it.
+  final bool bare;
 
   @override
   Widget build(BuildContext context) {
@@ -40,15 +48,23 @@ class VoiceMark extends StatelessWidget {
         : _lamp(c);
   }
 
-  Widget _lamp(DiyaColors c) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(
-      color: c.surfaceHigh,
-      borderRadius: BorderRadius.circular(size * .3),
-    ),
-    child: CustomPaint(painter: _DiyaMarkPainter(colors: c)),
-  );
+  Widget _lamp(DiyaColors c) {
+    if (bare) {
+      return SizedBox.square(
+        dimension: size,
+        child: CustomPaint(painter: _DiyaMarkPainter(colors: c)),
+      );
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: c.surfaceHigh,
+        borderRadius: BorderRadius.circular(size * .3),
+      ),
+      child: CustomPaint(painter: _DiyaMarkPainter(colors: c)),
+    );
+  }
 }
 
 class _DiyaMarkPainter extends CustomPainter {

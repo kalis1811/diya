@@ -80,5 +80,6 @@ def create_llm_provider(settings) -> LLMProvider:
             settings.ollama_host,
             settings.llm_model,
             num_gpu=settings.ollama_num_gpu,
+            num_ctx=settings.ollama_num_ctx,
         )
     raise ValueError(f"Unsupported BRAIN_LLM_PROVIDER: {settings.llm_provider}")

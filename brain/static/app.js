@@ -13,6 +13,7 @@ let oldAudioUrl = null;
 const requestGuard = new DiyaRequestGuard.RequestGuard();
 let activeAudios = new Set();
 let voiceCapture = null;
+let liveVoice = null;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (ch) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
@@ -82,6 +83,7 @@ function setMicButton(active) {
 }
 
 async function startVoiceCapture() {
+  if (health?.voice?.session === 'ready') return startLiveVoice();
   const button = $('#mic-button');
   button.disabled = true; setMicStatus('Requesting microphone access…');
   let stream;
@@ -138,6 +140,7 @@ async function startVoiceCapture() {
 }
 
 function stopVoiceCapture() {
+  if (liveVoice) { closeLiveVoice(); return; }
   const state = voiceCapture;
   if (!state) return;
   const submitted = state.submit(state.vadCapture.finish());
@@ -147,6 +150,218 @@ function stopVoiceCapture() {
   void state.context.close();
   voiceCapture = null; setMicButton(false);
   if (!submitted) setMicStatus('');
+}
+
+function sendLiveMode() {
+  const state = liveVoice;
+  if (!state || state.socket.readyState !== WebSocket.OPEN) return;
+  state.handsFree = $('#hands-free-toggle').checked;
+  state.socket.send(JSON.stringify({
+    type: 'mode', hands_free: state.handsFree, wake: $('#wake-toggle').checked,
+  }));
+  if (state.handsFree) state.socket.send(JSON.stringify({type: 'listen'}));
+  setMicStatus(state.handsFree
+    ? 'Hands-free on. Diya listens again after every reply.'
+    : 'Hands-free off. Tap Speak for each turn.');
+}
+
+async function startLiveVoice() {
+  const button = $('#mic-button');
+  button.disabled = true;
+  setMicStatus('Opening the live voice session…');
+  let socket;
+  let context;
+  let stream;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is unavailable in this browser.');
+    const tokenResponse = await fetch('/voice/session/token', {method: 'POST'});
+    const tokenBody = await tokenResponse.json().catch(() => ({}));
+    if (!tokenResponse.ok) throw new Error(tokenBody.detail || 'Diya could not start a voice session.');
+    stream = await navigator.mediaDevices.getUserMedia({audio: {
+      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+    }});
+    context = new AudioContext({latencyHint: 'interactive'});
+    await context.resume();
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+    socket = new WebSocket(`${scheme}://${location.host}/voice/session?token=${encodeURIComponent(tokenBody.token)}`);
+    socket.binaryType = 'arraybuffer';
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, {once: true});
+      socket.addEventListener('error', () => reject(new Error('The live voice session could not connect.')), {once: true});
+    });
+    const state = {
+      socket, context, stream, abort: new AbortController(),
+      handsFree: $('#hands-free-toggle').checked,
+      item: null, row: null, playback: Promise.resolve(), stopped: false,
+    };
+    state.source = context.createMediaStreamSource(stream);
+    state.processor = context.createScriptProcessor(2048, 1, 1);
+    state.muted = context.createGain();
+    state.muted.gain.value = 0;
+    state.source.connect(state.processor);
+    state.processor.connect(state.muted);
+    state.muted.connect(context.destination);
+    state.processor.onaudioprocess = event => {
+      if (state.stopped || socket.readyState !== WebSocket.OPEN) return;
+      socket.send(DiyaVoiceCapture.float32ToPcm16(
+        event.inputBuffer.getChannelData(0)).buffer);
+    };
+    socket.addEventListener('message', message => {
+      if (typeof message.data !== 'string') return;
+      let event;
+      try { event = JSON.parse(message.data); } catch { return; }
+      handleLiveVoiceEvent(event);
+    });
+    socket.addEventListener('close', () => {
+      if (liveVoice === state) liveSessionEnded('The voice session ended. Tap Speak to start again.');
+    });
+    liveVoice = state;
+    const hello = {
+      type: 'hello',
+      language: $('#voice-language').value,
+      wake: $('#wake-toggle').checked,
+      hands_free: state.handsFree,
+    };
+    if (health?.mongo_ready && activeConversation) hello.conversation_id = activeConversation;
+    socket.send(JSON.stringify(hello));
+    setMicButton(true);
+    button.disabled = false;
+    setMicStatus(state.handsFree
+      ? 'Hands-free on. Speak whenever you like.'
+      : 'Listening. Speak, and pause when you finish.');
+  } catch (error) {
+    try { socket?.close(); } catch { /* The socket may never have opened. */ }
+    stream?.getTracks().forEach(track => track.stop());
+    await context?.close().catch(() => {});
+    button.disabled = false;
+    setMicButton(false);
+    setMicStatus(error.message, true);
+  }
+}
+
+function handleLiveVoiceEvent(event) {
+  const state = liveVoice;
+  if (!state) return;
+  if (event.type === 'ready') {
+    setMicStatus(state.handsFree
+      ? 'Hands-free on. Speak whenever you like.'
+      : 'Listening. Speak, and pause when you finish.');
+  } else if (event.type === 'status') {
+    const speaking = event.text === 'speaking';
+    $('#mic-label').textContent = ({
+      wake_listening: 'Listening', listening: 'Listening',
+      thinking: 'Thinking', speaking: 'Speaking', idle: 'Speak',
+    })[event.text] || 'Speak';
+    if (event.text === 'thinking') { showTyping(); setMicStatus('Diya is thinking…'); }
+    else if (speaking) setMicStatus('Speaking. Talk over Diya to interrupt.');
+    else if (event.text === 'wake_listening') setMicStatus('Say “Hey Diya”, or tap Speak.');
+    else if (event.text === 'listening') setMicStatus(state.handsFree
+      ? 'Listening. Speak whenever you like.'
+      : 'Listening. Speak, and pause when you finish.');
+    else if (event.text === 'idle') setMicStatus(state.handsFree
+      ? 'Hands-free ready.'
+      : 'Tap Speak to talk again.');
+  } else if (event.type === 'wake') {
+    $('#typing-row')?.remove();
+    setMicStatus('Wake word heard — go ahead.');
+  } else if (event.type === 'partial') {
+    setMicStatus(event.text ? `“${event.text}”` : 'Listening…');
+  } else if (event.type === 'transcript') {
+    $('#typing-row')?.remove();
+    pushMessage('user', event.text);
+    state.item = {role: 'assistant', content: '', sources: [], created_at: new Date().toISOString()};
+    messages.push(state.item);
+    renderMessage(state.item);
+    state.row = conversationBox.lastElementChild;
+    showTyping();
+  } else if (event.type === 'delta') {
+    if (!state.item || !state.row) return;
+    $('#typing-row')?.remove();
+    state.item.content += event.text || '';
+    const text = state.row.querySelector('.message-text');
+    if (text) text.innerHTML = readableMarkdown(state.item.content);
+    scrollBottom();
+  } else if (event.type === 'audio') {
+    if (!state.row) return;
+    const body = state.row.querySelector('.message-body');
+    state.playback = state.playback
+      .then(() => playVoiceSegment(event.audio_base64, state.abort.signal, body))
+      .catch(error => {
+        if (state.abort.signal.aborted) return;
+        const warning = document.createElement('div');
+        warning.className = 'error-banner';
+        warning.textContent = `Voice playback failed: ${error.message}`;
+        body.append(warning);
+      });
+  } else if (event.type === 'interrupted') {
+    cancelActiveReply();
+    setMicStatus('Go ahead — Diya stopped talking.');
+  } else if (event.type === 'final') {
+    if (state.item && state.row) {
+      state.item.sources = event.sources || [];
+      appendSources(state.row.querySelector('.message-body'), state.item.sources);
+      storeLocal();
+    }
+    state.item = null;
+    state.row = null;
+    $('#typing-row')?.remove();
+    setMicStatus(state.handsFree ? 'Hands-free ready. Speak whenever you like.' : 'Tap Speak to talk again.');
+    if (health?.mongo_ready) void refreshConversations();
+  } else if (event.type === 'speech_error') {
+    const warning = document.createElement('div');
+    warning.className = 'error-banner';
+    warning.textContent = `Diya could not synthesize speech: ${event.detail}`;
+    conversationBox.append(warning);
+    scrollBottom();
+  } else if (event.type === 'error') {
+    $('#typing-row')?.remove();
+    const row = document.createElement('div');
+    row.className = 'error-banner';
+    row.textContent = event.detail || 'Diya could not answer that.';
+    conversationBox.append(row);
+    scrollBottom();
+    setMicStatus(event.detail || 'Diya could not answer that.', true);
+  }
+}
+
+function liveSessionEnded(message) {
+  const state = liveVoice;
+  liveVoice = null;
+  if (state) {
+    state.stopped = true;
+    state.abort.abort();
+    tearDownLiveMedia(state);
+  }
+  setMicButton(false);
+  setMicStatus(message || '');
+}
+
+function tearDownLiveMedia(state) {
+  state.processor.onaudioprocess = null;
+  try {
+    state.source.disconnect();
+    state.processor.disconnect();
+    state.muted.disconnect();
+  } catch { /* Tracks may already be gone. */ }
+  state.stream.getTracks().forEach(track => track.stop());
+  void state.context.close().catch(() => {});
+}
+
+function closeLiveVoice() {
+  const state = liveVoice;
+  if (!state) return;
+  liveVoice = null;
+  state.stopped = true;
+  state.abort.abort();
+  try {
+    if (state.socket.readyState === WebSocket.OPEN) {
+      state.socket.send(JSON.stringify({type: 'close'}));
+    }
+    state.socket.close();
+  } catch { /* The socket may already be closed. */ }
+  tearDownLiveMedia(state);
+  setMicButton(false);
+  setMicStatus('');
 }
 
 async function sendVoiceAudio(wav) {
@@ -233,7 +448,9 @@ async function consumeVoiceStream(response, item, row, signal, requestStartedAt 
     const line = frame.split(/\r?\n/).find(value => value.startsWith('data: '));
     if (!line) return;
     const event = JSON.parse(line.slice(6));
-    if (event.type === 'transcript') {
+    if (event.type === 'status') {
+      showTyping(); setTypingStatus(event.text);
+    } else if (event.type === 'transcript') {
       $('#typing-row')?.remove();
       if (!item) {
         pushMessage('user', event.text);
@@ -241,6 +458,7 @@ async function consumeVoiceStream(response, item, row, signal, requestStartedAt 
         messages.push(item); renderMessage(item); row = conversationBox.lastElementChild;
       }
     } else if (event.type === 'delta') {
+      $('#typing-row')?.remove();
       item.content += event.text || '';
       updateText();
     } else if (event.type === 'audio') {
@@ -263,14 +481,7 @@ async function consumeVoiceStream(response, item, row, signal, requestStartedAt 
       }
     } else if (event.type === 'final') {
       item.sources = event.sources || [];
-      if (item.sources.length) {
-        const sources = document.createElement('div'); sources.className = 'source-list';
-        for (const source of item.sources) {
-          const pill = document.createElement('span'); pill.className = 'source-pill';
-          pill.textContent = source.file || source; sources.append(pill);
-        }
-        row.querySelector('.message-body').append(sources);
-      }
+      appendSources(row.querySelector('.message-body'), item.sources);
     } else if (event.type === 'error') {
       throw new Error(event.detail || 'Diya could not finish the response.');
     } else if (event.type === 'speech_error') {
@@ -330,9 +541,64 @@ function renderMessage(message, {playVoice = false, audioBase64 = null} = {}) {
 }
 
 function showTyping() {
+  if ($('#typing-row')) return;
   const row = document.createElement('div'); row.className = 'message-row assistant'; row.id = 'typing-row';
   row.innerHTML = '<div class="message-avatar">d</div><div class="message-body"><div class="message-name">Diya</div><div class="typing">Thinking</div></div>';
   welcome.hidden = true; conversationBox.append(row); scrollBottom();
+}
+
+function setTypingStatus(label) {
+  const typing = $('#typing-row .typing');
+  if (typing && label) typing.textContent = label;
+}
+
+function appendSources(body, sources) {
+  if (!sources?.length) return;
+  const list = document.createElement('div'); list.className = 'source-list';
+  for (const source of sources) {
+    const pill = document.createElement('span'); pill.className = 'source-pill';
+    pill.textContent = source.file || source.title || source.url || source;
+    list.append(pill);
+  }
+  body.append(list);
+}
+
+async function consumeTextStream(response, item, row, signal) {
+  if (!response.body) throw new Error('This browser does not support streamed replies.');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const handleFrame = (frame) => {
+    const line = frame.split(/\r?\n/).find(value => value.startsWith('data:'));
+    if (!line) return;
+    const event = JSON.parse(line.slice(5).trim());
+    if (event.type === 'status') setTypingStatus(event.text);
+    else if (event.type === 'delta') {
+      $('#typing-row')?.remove();
+      item.content += event.text || '';
+      row.querySelector('.message-text').innerHTML = readableMarkdown(item.content);
+      scrollBottom();
+    } else if (event.type === 'final') {
+      item.sources = event.sources || [];
+      appendSources(row.querySelector('.message-body'), item.sources);
+    } else if (event.type === 'error') {
+      throw new Error(event.detail || 'Diya could not finish the response.');
+    }
+  };
+  while (true) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    const {value, done} = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), {stream: !done});
+    let boundary;
+    while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+      const frame = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
+      handleFrame(frame);
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) handleFrame(buffer);
+  $('#typing-row')?.remove();
+  storeLocal();
 }
 
 function clearChat() {
@@ -414,6 +680,15 @@ async function loadHealth() {
       : !localVoiceReady
         ? 'Local speech recognition and voice output are both needed for voice conversation.'
         : 'Start local listening';
+    const liveSessionReady = health.voice?.session === 'ready';
+    for (const [id, available] of [
+      ['hands-free-toggle', liveSessionReady],
+      ['wake-toggle', liveSessionReady && health.voice?.wake_model === true],
+    ]) {
+      const input = $(`#${id}`);
+      input.closest('label').style.display = available ? '' : 'none';
+      if (!available) input.checked = false;
+    }
     const thinkingToggle = $('#thinking-toggle');
     thinkingToggle.disabled = health.thinking?.available !== true;
     const thinkingLabel = thinkingToggle.closest('label');
@@ -431,6 +706,9 @@ async function loadHealth() {
     $('#voice-toggle').disabled = true; $('#voice-toggle').checked = false;
     $('#mic-button').disabled = true;
     $('#mic-button').title = 'Start Diya to check local voice readiness.';
+    for (const id of ['hands-free-toggle', 'wake-toggle']) {
+      $(`#${id}`).closest('label').style.display = 'none';
+    }
   }
 }
 
@@ -639,6 +917,7 @@ async function ensureActiveConversation() {
 }
 
 async function openConversation(id) {
+  stopVoiceCapture();
   if (!health?.mongo_ready) return;
   const response = await fetch(`/conversations/${encodeURIComponent(id)}`);
   if (!response.ok) return;
@@ -677,6 +956,7 @@ async function sendFile(file) {
 }
 
 async function sendQuestion(question) {
+  stopVoiceCapture();
   cancelActiveReply();
   const controller = new AbortController();
   const requestId = requestGuard.start(controller);
@@ -686,13 +966,13 @@ async function sendQuestion(question) {
     const history = recentHistoryPayload();
     pushMessage('user', question); showTyping();
     const useVoice = $('#voice-toggle').checked;
-    const endpoint = useVoice ? '/query/voice/stream' : '/query';
+    const endpoint = useVoice ? '/query/voice/stream' : '/query/stream';
     const payload = {question, deep_think: $('#thinking-toggle').checked, history};
     if (health?.mongo_ready && activeConversation) payload.conversation_id = activeConversation;
     const requestStartedAt = performance.now();
     const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload), signal: controller.signal});
-    $('#typing-row')?.remove();
     if (!response.ok) {
+      $('#typing-row')?.remove();
       const result = await response.json();
       throw new Error(result.detail || 'Diya could not answer.');
     }
@@ -702,9 +982,9 @@ async function sendQuestion(question) {
       messages.push(item); renderMessage(item);
       await consumeVoiceStream(response, item, conversationBox.lastElementChild, controller.signal, requestStartedAt);
     } else {
-      const result = await response.json();
-      const item = {role: 'assistant', content: result.answer, sources: result.sources || [], created_at: new Date().toISOString()};
-      messages.push(item); renderMessage(item); storeLocal();
+      const item = {role: 'assistant', content: '', sources: [], created_at: new Date().toISOString()};
+      messages.push(item); renderMessage(item);
+      await consumeTextStream(response, item, conversationBox.lastElementChild, controller.signal);
     }
     if (health?.mongo_ready) await refreshConversations();
   } catch (error) {
@@ -726,9 +1006,11 @@ form.addEventListener('submit', async (event) => {
   if (!text) return; questionBox.value = ''; questionBox.style.height = 'auto'; await sendQuestion(text);
 });
 $('#mic-button').addEventListener('click', () => {
-  if (voiceCapture) stopVoiceCapture();
+  if (voiceCapture || liveVoice) stopVoiceCapture();
   else void startVoiceCapture();
 });
+$('#hands-free-toggle').addEventListener('change', sendLiveMode);
+$('#wake-toggle').addEventListener('change', sendLiveMode);
 questionBox.addEventListener('input', () => { questionBox.style.height = 'auto'; questionBox.style.height = `${Math.min(questionBox.scrollHeight, 180)}px`; });
 questionBox.addEventListener('keydown', (event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
 $('#new-chat').addEventListener('click', () => { stopVoiceCapture(); cancelActiveReply(); startConversation().catch(error => setStatus(error.message, 'Check MongoDB and try again', 'error')); });

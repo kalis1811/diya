@@ -287,7 +287,49 @@ class BrainStorage:
         result = self._db.conversations.delete_one({"_id": conversation_id})
         if result.deleted_count:
             self._db.messages.delete_many({"conversation_id": conversation_id})
+            self._db.conversation_modes.delete_one({"_id": conversation_id})
         return result.deleted_count > 0
+
+    def get_conversation_mode(self, conversation_id: str) -> bool | None:
+        """Return the persisted mode, or None when the conversation has no state."""
+        if self._db is None:
+            return None
+        row = self._db.conversation_modes.find_one({"_id": conversation_id})
+        if row is None or row.get("savage") is None:
+            # A hacking-only row leaves savage unset so history backfill still
+            # decides it on the next turn.
+            return None
+        return bool(row["savage"])
+
+    def set_conversation_mode(self, conversation_id: str, savage: bool,
+                              reason: str = "manual") -> bool:
+        if self._db is None:
+            return False
+        self._db.conversation_modes.update_one(
+            {"_id": conversation_id},
+            {"$set": {"savage": bool(savage), "reason": reason, "updated_at": _now()}},
+            upsert=True)
+        return True
+
+    def get_conversation_hacking(self, conversation_id: str) -> bool | None:
+        """Return the persisted hacking-mode flag, or None when unset."""
+        if self._db is None:
+            return None
+        row = self._db.conversation_modes.find_one({"_id": conversation_id})
+        if row is None or row.get("hacking") is None:
+            return None
+        return bool(row["hacking"])
+
+    def set_conversation_hacking(self, conversation_id: str, hacking: bool,
+                                 reason: str = "manual") -> bool:
+        if self._db is None:
+            return False
+        self._db.conversation_modes.update_one(
+            {"_id": conversation_id},
+            {"$set": {"hacking": bool(hacking), "hacking_reason": reason,
+                      "updated_at": _now()}},
+            upsert=True)
+        return True
 
 
 _STORAGE_LOCK = Lock()

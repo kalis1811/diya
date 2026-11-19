@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 
@@ -47,6 +48,28 @@ _SOURCE_FILENAME_RE = re.compile(
     r"\b([\w.-]+\.(?:pdf|markdown|md|txt|docx?|csv|html?|json))\b",
     re.IGNORECASE,
 )
+_POSSESSIVE_RE = re.compile(r"\b(?:my|our)\b", re.IGNORECASE)
+_DOCUMENT_NOUN_RE = re.compile(
+    r"\b(?:files?|documents?|pdfs?|notes?|reports?|spreadsheets?|"
+    r"presentations?|resume|cv|write-?ups?)\b", re.IGNORECASE)
+_CHAT_NOUN_RE = re.compile(
+    r"\b(?:chats?|conversations?|transcripts?|history)\b", re.IGNORECASE)
+# Captured web pages and imported transcripts are not the user's documents.
+_NON_DOCUMENT_CATEGORIES = frozenset({"web", "chats", "chat"})
+# Owned-document questions must match lexically or clear a stricter semantic
+# floor: on the live index, unrelated docs scored up to 0.347 while on-topic
+# paraphrases scored 0.35+, and dense-only access at the global floor let
+# unrelated documents answer questions about absent topics.
+_DOC_SCOPE_MIN_DENSE = 0.35
+# Words that appear in file names without identifying the document.
+_NAME_GENERIC = frozenset(
+    "pdf doc docx markdown md txt csv html htm json file files document documents "
+    "note notes guide copy final draft".split())
+_MEMORY_ABOUT_USER_RE = re.compile(
+    r"\b(?:what\s+do\s+you\s+know\s+about\s+me|"
+    r"what\s+(?:did|have)\s+i\s+(?:told|tell|said|say)\s+you|"
+    r"what\s+do\s+you\s+remember|remember\s+about\s+me)\b",
+    re.IGNORECASE)
 _RECOMMENDATION_RE = re.compile(
     r"\bwhat\b.{0,35}\b(?:best|better)\b|"
     r"\bwhich\b.{0,80}\b(?:best|better|should\s+i\s+choose)\b|"
@@ -110,6 +133,16 @@ def _should_search_knowledge(question: str,
             or bool(_requested_source_names(search_question)))
 
 
+def _personal_document_question(question: str) -> bool:
+    """True when the question asks about the user's own saved documents."""
+    if _CHAT_NOUN_RE.search(question):
+        return False
+    return bool(_DOCUMENT_NOUN_RE.search(question)
+                and (_POSSESSIVE_RE.search(question)
+                     or _SOURCE_REQUEST_RE.search(question)
+                     or persona.is_personal_fact_question(question)))
+
+
 def _saved_response_preferences(settings: Settings, question: str) -> list[str]:
     return get_storage(settings).memories.preferences(question)
 
@@ -128,8 +161,10 @@ def should_use_deep_thinking(question: str, requested: bool = False,
     """Use supported extra reasoning on request or for clearly complex tasks."""
     automatic = bool(re.search(
         r"\b(?:reason\s+through|think\s+(?:carefully|through)|analy[sz]e|"
-        r"debug|step[ -]by[ -]step|multi[ -]step|prove|calculate|derive|"
-        r"trade[ -]offs?|compare\s+(?:options|approaches|alternatives))\b",
+        r"debug|troubleshoot|step[ -]by[ -]step|multi[ -]step|prove|calculate|derive|"
+        r"trade[ -]offs?|pros\s+and\s+cons|compare\s+(?:options|approaches|alternatives)|"
+        r"explain\s+the\s+difference|what\s+would\s+happen\s+if|"
+        r"which\s+option\s+(?:is|would)|should\s+i\s+(?:choose|pick|do))\b",
         question, re.I))
     if not requested and not automatic:
         return False
@@ -264,20 +299,42 @@ def _requested_source_names(question: str) -> set[str]:
     return {match.group(1).casefold() for match in _SOURCE_FILENAME_RE.finditer(question)}
 
 
+def _name_tokens(name: str) -> set[str]:
+    """Split a stored file name into distinctive lowercase words."""
+    stem = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name)
+    words = re.split(r"[^a-z0-9]+", stem.casefold())
+    return {word for word in words
+            if len(word) >= 3 and not word.isdigit()
+            and word not in _NAME_GENERIC and word not in _STOPWORDS}
+
+
 class _BM25:
     def __init__(self, corpus: dict[str, tuple[str, dict]]):
         self._ids = list(corpus)
+        self._metas = [meta for _text, meta in corpus.values()]
         docs = [_tokenize(corpus[pid][0]) for pid in self._ids]
         self._bm25 = BM25Okapi(docs) if docs and any(docs) else None
 
-    def search(self, query: str, top_k: int) -> list[tuple[str, float]]:
+    def search(self, query: str, top_k: int,
+               exclude_categories: frozenset[str] = frozenset()
+               ) -> list[tuple[str, float]]:
         if self._bm25 is None:
             return []
-        scores = self._bm25.get_scores(_tokenize(query))
-        ranked = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
-        # score is exactly 0.0 iff the doc contains none of the query terms;
-        # tiny corpora can give matched terms negative IDF, so >0 would drop real hits
-        return [(self._ids[i], scores[i]) for i in ranked if scores[i] != 0]
+        # Request phrasing ("my notes file says") is not topic content and would
+        # otherwise match nearly every saved source.
+        terms = sorted(_content_terms(query) or set(_tokenize(query)))
+        scores = self._bm25.get_scores(terms)
+        ranked = sorted((i for i in range(len(scores)) if scores[i] != 0),
+                        key=lambda i: scores[i], reverse=True)
+        hits = []
+        for i in ranked:
+            meta = self._metas[i]
+            if str(meta.get("category", "")).casefold() in exclude_categories:
+                continue
+            hits.append((self._ids[i], scores[i]))
+            if len(hits) >= top_k:
+                break
+        return hits
 
 
 class BrainEngine:
@@ -295,10 +352,37 @@ class BrainEngine:
             classify=self._classify_request,
             needs_memory=lambda text: bool(parse_remember_command(text))
             or _needs_personal_retrieval(text),
-            needs_rag=_should_search_knowledge,
+            needs_rag=self._needs_retrieval,
             needs_tools=lambda text: bool(re.search(
                 r"\b(?:open|launch|visit|search|news|calendar|email)\b", text, re.I)),
         )
+
+    def _mentioned_sources(self, question: str) -> set[str]:
+        """Resolve possessive document references ("my resume") to indexed files."""
+        if not self._corpus or not _POSSESSIVE_RE.search(question):
+            return set()
+        question_terms = set(_tokenize(question))
+        names = {}
+        for _pid, (_text, metadata) in self._corpus.items():
+            name = (_source_file(metadata).split("#", 1)[0]
+                    .replace("\\", "/").rsplit("/", 1)[-1].casefold())
+            names[name] = _name_tokens(name)
+        frequency = Counter(token for tokens in names.values() for token in tokens)
+        matched = set()
+        for name, tokens in names.items():
+            shared = question_terms & tokens
+            if len(shared) >= 2:
+                matched.add(name)
+            elif len(shared) == 1 and frequency[next(iter(shared))] == 1:
+                # A single shared word is only decisive when no other indexed
+                # file name contains it ("my resume" vs "my design").
+                matched.add(name)
+        return matched
+
+    def _needs_retrieval(self, question: str,
+                         history: list[dict] | None = None) -> bool:
+        return (_should_search_knowledge(question, history)
+                or bool(self._mentioned_sources(question)))
 
     @staticmethod
     def _classify_request(question: str) -> str:
@@ -341,7 +425,9 @@ class BrainEngine:
         return cls(index, ollama, settings, corpus=corpus, qdrant=qdrant)
 
     def _retrieve(self, question: str, top_k: int):
-        requested_sources = _requested_source_names(question)
+        requested_sources = (_requested_source_names(question)
+                             | self._mentioned_sources(question))
+        doc_scope = not requested_sources and _personal_document_question(question)
         dense = self._index.as_retriever(similarity_top_k=top_k * 2).retrieve(question)
         cand: dict[str, dict] = {}
         for rank, n in enumerate(dense):
@@ -350,7 +436,10 @@ class BrainEngine:
                          "dense_rank": rank, "dense_score": float(n.score or 0.0),
                          "bm25_rank": None}
         if self._bm25 is not None:
-            for rank, (pid, _s) in enumerate(self._bm25.search(question, top_k * 2)):
+            for rank, (pid, _s) in enumerate(self._bm25.search(
+                    question, top_k * 2,
+                    exclude_categories=(_NON_DOCUMENT_CATEGORIES if doc_scope
+                                        else frozenset()))):
                 if pid in cand:
                     cand[pid]["bm25_rank"] = rank
                 elif pid in self._corpus:
@@ -376,6 +465,15 @@ class BrainEngine:
                 if _source_file(candidate["metadata"]).split("#", 1)[0]
                 .replace("\\", "/").rsplit("/", 1)[-1].casefold() in requested_sources
             }
+        elif doc_scope:
+            # Questions about the owner's documents search authored files, not
+            # captured web pages or chat transcripts that score higher on dense
+            # similarity but cannot answer "what do my notes say".
+            cand = {
+                pid: candidate for pid, candidate in cand.items()
+                if str(candidate["metadata"].get("category", "")).casefold()
+                not in _NON_DOCUMENT_CATEGORIES
+            }
 
         def rrf(c: dict) -> float:
             score = 0.0
@@ -386,7 +484,9 @@ class BrainEngine:
             return score
 
         intent_terms = _content_terms(question)
-        if intent_terms:
+        dense_floor = (max(self._settings.min_score, _DOC_SCOPE_MIN_DENSE)
+                       if doc_scope else self._settings.min_score)
+        if intent_terms and not requested_sources:
             # Keep a lexical guard for private chat history, where a broad
             # semantic match can surface an unrelated personal message. For
             # authored documents and web pages, allow confident dense matches
@@ -401,11 +501,15 @@ class BrainEngine:
                 if overlap >= min_term_overlap:
                     filtered[pid] = candidate
                 elif (category in {"doc", "docs", "web"} and
-                      (candidate["dense_score"] >= self._settings.min_score
-                       or candidate["bm25_rank"] is not None)):
+                      (candidate["dense_score"] >= dense_floor
+                       or (not doc_scope
+                           and candidate["bm25_rank"] is not None))):
                     filtered[pid] = candidate
                 # Chats, unknown sources, and legacy chunks without category
                 # metadata keep the conservative overlap requirement.
+            # Requested sources skip the guard: the exclusive file constraint
+            # already scopes retrieval, and a chunk need not repeat the words
+            # in its own filename.
             cand = filtered
         fused = sorted(cand.items(), key=lambda kv: rrf(kv[1]), reverse=True)[:top_k]
 
@@ -424,16 +528,21 @@ class BrainEngine:
         sources = list(sources_by_file.values())
         context = "\n\n---\n\n".join(
             f"[{_source_file(c['metadata'])}]\n{c['text']}" for _, c in fused)
-        has_strong = any(strong(c) for _, c in fused) if fused else False
+        has_strong = bool(fused) and (bool(requested_sources)
+                                      or any(strong(c) for _, c in fused))
         memories = get_storage(self._settings).memories.recall(question)
         if memories:
             memory_text = "\n".join(f"- ({item['kind']}) {item['text']}" for item in memories)
             context = (context + "\n\n---\n\n" if context else "") + \
                 f"[Personal memory]\n{memory_text}"
-            query_terms = set(_tokenize(question))
+            query_terms = _content_terms(question) or set(_tokenize(question))
+            asks_memory = bool(_MEMORY_ABOUT_USER_RE.search(question))
             for item in memories:
                 memory_terms = set(_tokenize(item["text"]))
-                relevant = item["kind"] != "preference" or bool(query_terms & memory_terms)
+                # A recalled memory grounds an answer only when it shares the
+                # question's topic; an always-recalled housekeeping fact must
+                # not turn an absent-topic question into a confident answer.
+                relevant = asks_memory or bool(query_terms & memory_terms)
                 if relevant:
                     sources.append(Source(file="personal memory",
                                           snippet=item["text"][:200], score=1.0))
@@ -442,10 +551,14 @@ class BrainEngine:
 
     def query(self, question: str, top_k: int | None = None,
               deep_think: bool = False,
-              history: list[dict] | None = None) -> QueryResult:
+              history: list[dict] | None = None,
+              savage: bool = False,
+              hacking: bool = False) -> QueryResult:
         result = self._reasoning.run(
             question,
-            execute=lambda _context: self._query_core(question, top_k, deep_think, history),
+            execute=lambda context: self._query_core(
+                question, top_k, deep_think, history,
+                reasoning_context=context, savage=savage, hacking=hacking),
             verify=self._verify_result,
         )
         if isinstance(result.value, BaseException):
@@ -458,12 +571,25 @@ class BrainEngine:
                 "needs_tools": result.context.needs_tools,
                 "missing_information": list(result.context.missing_information),
                 "confidence": result.context.confidence,
+                "confidence_basis": "heuristic_not_calibrated",
                 "contradictions": list(result.context.contradictions),
                 "plan": list(result.context.plan),
+                "verification_status": self._verification_status(
+                    result.value, result.context),
                 "verified": result.verified,
             }
             return result.value
         return QueryResult(result.answer, [], {"reasoning_confidence": result.context.confidence})
+
+    @staticmethod
+    def _verification_status(value, context: ReasoningContext) -> str:
+        if not isinstance(value, QueryResult) or not value.answer.strip():
+            return "invalid_answer"
+        if context.contradictions:
+            return "conflicting_evidence"
+        if context.evidence:
+            return "sources_attached_not_claim_verified"
+        return "not_independently_verified"
 
     @staticmethod
     def _verify_result(value, context: ReasoningContext):
@@ -486,11 +612,17 @@ class BrainEngine:
                 if file_a != file_b and number_a != number_b and shared >= 0.55:
                     contradictions.append(
                         f"Sources {file_a} and {file_b} report different values for a similar numeric claim.")
-        return bool(value.answer.strip()) and not contradictions, evidence, contradictions
+        # This check finds some numeric conflicts between retrieved sources, but
+        # it does not verify that answer claims follow from those sources. Keep
+        # the public verified flag false until claim-level verification exists.
+        return False, evidence, contradictions
 
     def _query_core(self, question: str, top_k: int | None = None,
               deep_think: bool = False,
-              history: list[dict] | None = None) -> QueryResult:
+              history: list[dict] | None = None,
+              reasoning_context: ReasoningContext | None = None,
+              savage: bool = False,
+              hacking: bool = False) -> QueryResult:
         t0 = time.perf_counter()
         greeting = persona.greeting_response(question, self._settings.user_name)
         if greeting is not None:
@@ -543,8 +675,10 @@ class BrainEngine:
                                timing={"retrieve_ms": 0, "generate_ms": 0,
                                        "tokens": 0, "tok_per_s": 0.0})
         k = top_k or self._settings.top_k
-        personal_question = _needs_personal_retrieval(question)
-        if _should_search_knowledge(question, history):
+        mentioned_sources = self._mentioned_sources(question)
+        personal_question = (_needs_personal_retrieval(question)
+                             or bool(mentioned_sources))
+        if _should_search_knowledge(question, history) or mentioned_sources:
             search_question = _retrieval_question(question, history)
             try:
                 context, sources, has_strong = self._retrieve(search_question, k)
@@ -568,7 +702,9 @@ class BrainEngine:
                 context if has_strong else "", grounded_only=personal_question,
                 preferences=_saved_response_preferences(self._settings, question),
                 corrections=_saved_corrections(self._settings, question),
-                liked_examples=_liked_answer_examples(self._settings, question))},
+                liked_examples=_liked_answer_examples(self._settings, question),
+                reasoning_flow=reasoning_context.plan if reasoning_context else None,
+                savage=savage, hacking=hacking)},
             *(history or []),
             {"role": "user", "content": question},
         ]
@@ -598,11 +734,16 @@ class BrainEngine:
 
     def query_stream(self, question: str, top_k: int | None = None,
                      deep_think: bool = False,
-                     history: list[dict] | None = None) -> Iterator[dict]:
+                     history: list[dict] | None = None,
+                     savage: bool = False,
+                     hacking: bool = False) -> Iterator[dict]:
         context = self._reasoning.understand(question)
+        # These are user-facing activity labels, not private model reasoning.
         answer_parts = []
         try:
-            for event in self._query_stream_core(question, top_k, deep_think, history):
+            for event in self._query_stream_core(
+                    question, top_k, deep_think, history,
+                    reasoning_context=context, savage=savage, hacking=hacking):
                 if event.get("type") == "delta":
                     answer_parts.append(event.get("text", ""))
                 if event.get("type") == "final":
@@ -626,7 +767,11 @@ class BrainEngine:
                         "needs_tools": context.needs_tools,
                         "missing_information": list(context.missing_information),
                         "confidence": context.confidence,
+                        "confidence_basis": "heuristic_not_calibrated",
                         "contradictions": list(context.contradictions),
+                        "verification_status": self._verification_status(
+                            QueryResult("".join(answer_parts), normalized_sources),
+                            context),
                         "verified": verified,
                         "plan": list(context.plan),
                     }
@@ -636,7 +781,10 @@ class BrainEngine:
 
     def _query_stream_core(self, question: str, top_k: int | None = None,
                            deep_think: bool = False,
-                           history: list[dict] | None = None) -> Iterator[dict]:
+                           history: list[dict] | None = None,
+                           reasoning_context: ReasoningContext | None = None,
+                           savage: bool = False,
+                           hacking: bool = False) -> Iterator[dict]:
         t0 = time.perf_counter()
         greeting = persona.greeting_response(question, self._settings.user_name)
         if greeting is not None:
@@ -696,8 +844,11 @@ class BrainEngine:
                               "tokens": 0, "tok_per_s": 0.0}}
             return
         k = top_k or self._settings.top_k
-        personal_question = _needs_personal_retrieval(question)
-        if _should_search_knowledge(question, history):
+        mentioned_sources = self._mentioned_sources(question)
+        personal_question = (_needs_personal_retrieval(question)
+                             or bool(mentioned_sources))
+        if _should_search_knowledge(question, history) or mentioned_sources:
+            yield {"type": "status", "text": "Checking your saved knowledge"}
             search_question = _retrieval_question(question, history)
             try:
                 context, sources, has_strong = self._retrieve(search_question, k)
@@ -722,10 +873,13 @@ class BrainEngine:
                 context if has_strong else "", grounded_only=personal_question,
                 preferences=_saved_response_preferences(self._settings, question),
                 corrections=_saved_corrections(self._settings, question),
-                liked_examples=_liked_answer_examples(self._settings, question))},
+                liked_examples=_liked_answer_examples(self._settings, question),
+                reasoning_flow=reasoning_context.plan if reasoning_context else None,
+                savage=savage, hacking=hacking)},
             *(history or []),
             {"role": "user", "content": question},
         ]
+        yield {"type": "status", "text": "Preparing a clear answer"}
         recommendation = _structured_recommendation(
             self._client, self._settings, question, messages)
         if recommendation is not None:

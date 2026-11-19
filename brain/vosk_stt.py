@@ -54,6 +54,10 @@ class VoskEngine:
             from vosk import KaldiRecognizer
             return KaldiRecognizer(self._model, rate)
 
+    def warm_up(self) -> None:
+        """Load the Kaldi model into memory before the first request."""
+        self._make_recognizer(16000)
+
     def transcribe(self, wav_bytes: bytes, language: str | None = None) -> Transcript:
         from brain.voice import normalize_language
         requested = normalize_language(language)

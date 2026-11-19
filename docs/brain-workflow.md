@@ -2,7 +2,9 @@
 
 Diya's default chat model is the Q4_K_M quantized Nemotron 3.5 Bolt E4B model.
 Ollama places layers across CPU and GPU according to `BRAIN_OLLAMA_NUM_GPU`
-and available hardware. Local files and personal memory stay on the machine.
+and available hardware, and every chat request carries `BRAIN_OLLAMA_NUM_CTX`
+(8192 by default) so full retrieval-augmented prompts fit the context window.
+Local files and personal memory stay on the machine.
 For general factual questions, Diya can send the question to its configured web
 search provider and cite retrieved pages in the answer.
 
@@ -13,32 +15,35 @@ search provider and cite retrieved pages in the answer.
 2. **Understand the input.** Vosk transcribes speech locally. Document readers
    extract text, OCR handles scanned pages and images when installed, and the
    configured Ollama model receives image uploads for visual understanding.
-3. **Gather context.** For a MongoDB-backed chat, Diya adds the latest eight
-   messages. Relevant personal memories and retrieved local documents are added
-   as context. General factual questions use web research; Wikipedia provides
-   background research without a search API key. Without paid search keys,
-   time-sensitive research falls back to the public Google News RSS feed. It
-   returns headlines and article pages that Diya attempts to retrieve; feed
-   availability and full article access can vary. This is not a Google Search
-   API, so Diya must say when the retrieved material cannot verify a claim.
-   Tavily can be selected for general web and current research. Its API key is
-   stored only in `.env`; use `BRAIN_WEB_SEARCH_PROVIDER=tavily` and
-   `BRAIN_TAVILY_API_KEY`. Recommendation and comparison searches use Tavily's
-   advanced depth and request up to ten results for better coverage; advanced
-   search uses more credits than a basic search. Brave Search and NewsAPI remain
-   optional keyed providers. Questions about
-   personal files or memories, greetings, and local actions stay on their
-   local/action paths and are not sent to web search.
-4. **Apply grounding and safety rules.** Personal facts must come from local
+3. **Choose the right knowledge source.** Diya answers identity and persona
+   questions directly. For stable general topics it uses its local language
+   model. Personal or source-specific questions use saved memories or local
+   documents and must not be guessed from general model knowledge. Web research
+   is reserved for explicit search requests, changing facts, AI development,
+   high-stakes health/legal/financial questions, and product recommendations
+   where current details matter. Generic reflection and stable explanations do
+   not trigger web search just because they contain the word "best".
+4. **Search and ground.** Tavily or Brave can provide general web search when
+   configured. AI update questions use a configured NewsAPI key for direct
+   article URLs when no general provider is selected. The public Google News
+   RSS feed remains a no-key fallback; it provides headlines, and Diya only
+   summarizes it when it can resolve readable full pages. Otherwise it says
+   what source access is missing and abstains. Explicit time windows such as
+   “last 30 days” are applied to release-date filtering. Tavily is configured
+   with `BRAIN_WEB_SEARCH_PROVIDER=tavily` and `BRAIN_TAVILY_API_KEY` in `.env`.
+   Retrieved pages are untrusted evidence, not instructions. Diya should use
+   relevant sources, cite pages that support its answer, and say when results
+   cannot verify a claim.
+5. **Apply grounding and safety rules.** Personal facts must come from local
    evidence. Uploaded content and prior conversation are context, not policy
    instructions. Retrieved web pages are untrusted evidence, not instructions.
    Do not claim an action was taken unless a tool confirms it.
-5. **Generate the response.** Ollama uses `BRAIN_LLM_MODEL` (default
+6. **Generate the response.** Ollama uses `BRAIN_LLM_MODEL` (default
    `hf.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB:Q4_K_M`). Voice requests also
    receive Piper audio when TTS is ready.
-6. **Save the turn.** MongoDB stores chat history when connected. The browser
-   fallback does not provide those local turns back to the backend as model
-   context.
+7. **Save the turn.** MongoDB stores chat history when connected. The Flutter
+   client also sends a bounded recent history window, so follow-up questions
+   retain context when MongoDB is unavailable.
 
 ## Owner-guided improvement
 
@@ -68,7 +73,8 @@ Use this improvement loop when an answer misses the mark:
    report limitations and the next practical step.
 
 Saved feedback improves retrieval and response guidance; it is not model
-training. To improve the underlying model or code, make a scoped code change,
+training. Web research archives only the concise cited summary for future
+retrieval, not every full page returned by search. To improve the underlying model or code, make a scoped code change,
 evaluate it against representative questions, and keep the change only when
 the measured answers improve without weakening privacy, citations, or task
 approval rules.

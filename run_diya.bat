@@ -22,17 +22,8 @@ if not defined FLUTTER_CMD (
     exit /b 1
 )
 
-choice /C YN /M "Allow your phone to connect to Diya on this private Wi-Fi network"
-if errorlevel 2 goto phone_access_off
-set "DIYA_PHONE_ACCESS=Y"
-set "BRAIN_API_HOST=0.0.0.0"
-goto phone_access_set
-
-:phone_access_off
-set "DIYA_PHONE_ACCESS=N"
 set "BRAIN_API_HOST=127.0.0.1"
-
-:phone_access_set
+echo Diya will keep its API on this computer only. Use an HTTPS reverse proxy for phone access.
 echo Building the Diya Flutter app...
 pushd "%~dp0flutter_frontend"
 call "%FLUTTER_CMD%" build windows --release
@@ -57,31 +48,8 @@ exit /b 1
 
 :api_is_running
 echo The Diya API is already running on port 8400.
-if /i "%DIYA_PHONE_ACCESS%"=="Y" goto restart_existing_api
-choice /C YN /M "Restart the API to load the latest project code"
-if errorlevel 2 goto launch_flutter
-:restart_existing_api
-set "DIYA_API_PID="
-for /f "tokens=5" %%P in ('netstat -ano ^| findstr /R /C:":8400 .*LISTENING"') do set "DIYA_API_PID=%%P"
-if not defined DIYA_API_PID (
-    echo Could not identify the process listening on port 8400. The API was not stopped.
-    pause
-    exit /b 1
-)
-echo Stopping the existing Diya API process %DIYA_API_PID%...
-taskkill /PID %DIYA_API_PID% /T /F >nul
-if errorlevel 1 (
-    echo Could not stop the existing API. Close its terminal window and run this file again.
-    pause
-    exit /b 1
-)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$free=$false; for($i=0;$i -lt 15;$i++){if(-not (Test-NetConnection 127.0.0.1 -Port 8400 -InformationLevel Quiet)){$free=$true; break}; Start-Sleep -Seconds 1}; if(-not $free){exit 1}"
-if errorlevel 1 (
-    echo Port 8400 did not become free. Check the existing API process before retrying.
-    pause
-    exit /b 1
-)
-goto port_is_free
+echo Reusing the healthy API and opening the desktop app.
+goto start_mcp
 
 :port_is_free
 echo Preparing Diya's Python environment...
@@ -172,12 +140,38 @@ if errorlevel 1 (
     exit /b 1
 )
 
-:launch_flutter
-if /i "%DIYA_PHONE_ACCESS%"=="Y" (
-    for /f "usebackq delims=" %%I in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\get_lan_ip.ps1"`) do set "DIYA_PHONE_IP=%%I"
-    if defined DIYA_PHONE_IP echo On your phone, connect to http://%DIYA_PHONE_IP%:8400
-    if not defined DIYA_PHONE_IP echo Could not detect your Wi-Fi address. Run ipconfig and use the IPv4 Address under Wireless LAN adapter Wi-Fi at http://YOUR-LAPTOP-IP:8400
+:start_mcp
+set "DIYA_MCP_PUBLIC_URL="
+for /f "delims=" %%U in ('uv run python -c "from brain.config import get_settings; print(get_settings().mcp_public_url)"') do set "DIYA_MCP_PUBLIC_URL=%%U"
+if not defined DIYA_MCP_PUBLIC_URL (
+    echo Remote MCP is off. Set BRAIN_MCP_PUBLIC_URL to enable it.
+    goto launch_flutter
 )
+set "DIYA_MCP_PORT="
+for /f "delims=" %%P in ('uv run python -c "from brain.config import get_settings; print(get_settings().mcp_http_port)"') do set "DIYA_MCP_PORT=%%P"
+if not defined DIYA_MCP_PORT set "DIYA_MCP_PORT=8401"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try {$r=Invoke-RestMethod -Uri 'http://127.0.0.1:%DIYA_MCP_PORT%/.well-known/oauth-protected-resource' -TimeoutSec 2; if($r.resource){if($r.resource -eq '%DIYA_MCP_PUBLIC_URL%'.TrimEnd('/')){exit 0}else{exit 2}}}catch{}; exit 1"
+if errorlevel 2 (
+    echo The Diya MCP server on port %DIYA_MCP_PORT% is using a different public URL.
+    echo Close the "Diya MCP" window and run this file again.
+    goto launch_flutter
+)
+if not errorlevel 1 (
+    echo The Diya remote MCP server is already running on port %DIYA_MCP_PORT%.
+    goto launch_flutter
+)
+powershell -NoProfile -ExecutionPolicy Bypass -Command "if (Test-NetConnection 127.0.0.1 -Port %DIYA_MCP_PORT% -InformationLevel Quiet) { exit 0 } else { exit 1 }"
+if not errorlevel 1 (
+    echo Port %DIYA_MCP_PORT% is in use, but it is not the Diya MCP server.
+    echo Stop the other process using port %DIYA_MCP_PORT%, or change BRAIN_MCP_HTTP_PORT.
+    goto launch_flutter
+)
+echo Starting Diya remote MCP server for %DIYA_MCP_PUBLIC_URL% on port %DIYA_MCP_PORT%...
+start "Diya MCP" /D "%~dp0" cmd /k "uv run python -m brain.mcp_server --http"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ready=$false; for($i=0;$i -lt 30;$i++){try{$r=Invoke-RestMethod -Uri 'http://127.0.0.1:%DIYA_MCP_PORT%/.well-known/oauth-protected-resource' -TimeoutSec 2; if($r.resource){$ready=$true; break}}catch{}; Start-Sleep -Seconds 1}; if(-not $ready){exit 1}"
+if errorlevel 1 echo Diya MCP did not respond within 30 seconds. Check the Diya MCP window for errors.
+
+:launch_flutter
 set "FLUTTER_DIR=%~dp0flutter_frontend\build\windows\x64\runner\Release"
 set "FLUTTER_APP=%FLUTTER_DIR%\flutter_frontend.exe"
 if not exist "%FLUTTER_APP%" (
@@ -195,7 +189,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Diya desktop is open. The latest Flutter voice screen is included in this build.
+echo Diya desktop is open.
 echo Keep the Diya API window running while you use it.
-if /i "%DIYA_PHONE_ACCESS%"=="Y" echo Keep your phone and laptop on the same private Wi-Fi network. Enter the address above in the Diya app's Server address field.
+echo For phone access, proxy http://127.0.0.1:8400 through an HTTPS service such as Tailscale Serve.
 endlocal

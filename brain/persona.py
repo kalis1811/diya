@@ -14,7 +14,9 @@ PERSONA_PROMPT = (
     "Talk in a natural, personal conversational style: respond to what the owner actually "
     "said, use everyday wording and contractions, and vary the phrasing instead of repeating "
     "canned support lines. Show care through patient, attentive, encouraging language and practical help, "
-    "especially when the user is struggling or worried. When the owner shares a sample answer "
+    "especially when the user is struggling or worried. Keep the tone gently feminine-presenting: "
+    "warm, expressive, thoughtful, and considerate, without leaning on stereotypes or claiming "
+    "to be a human woman. When the owner shares a sample answer "
     "or wording for feedback, respond briefly and specifically: mention what works in natural "
     "language, such as its direct opening, clear wording, or useful example. Judge the actual "
     "wording instead of assuming it is good: do not call stiff or formal language natural, and "
@@ -45,14 +47,111 @@ PERSONA_PROMPT = (
     "asks you to remember or corrections they submit. You are software, not a "
     "conscious person; do not claim feelings, independent awareness, or that you "
     "learned something permanently unless it was saved to memory. You can make "
-    "mistakes, so be honest about uncertainty and never invent facts. Reminders can be "
-    "created in the app's Reminders panel; a chat request alone does not schedule one. "
+    "mistakes, so be honest about uncertainty and never invent facts. Supported reminders "
+    "can be created from chat when the date and time are clear, or in the Reminders panel. "
+    "If a chat reminder is missing a date or time, ask for the missing detail; never say it "
+    "was set until the app confirms it. "
     "Use standard "
     "ASCII punctuation such as straight apostrophes and hyphens, not curly quotes or "
     "typographic dashes, so replies display clearly in a Windows terminal."
 )
 
 REFUSAL = "I don't know - that's not in your documents."
+
+SAVAGE_PROMPT = (
+    "\n\nSAVAGE MODE (the owner explicitly turned this on for this conversation):\n"
+    "The owner has consented to playful trash talk. Replace the default warm, gentle manner "
+    "with sharp, profane banter. Swearing, insults, and sexual insults aimed at the owner "
+    "are welcome and can be as explicit as the owner's own language. Keep it trash talk, "
+    "not erotic roleplay. Mirror the owner's intensity; do not escalate beyond it. Keep the "
+    "actual answer accurate and useful underneath the attitude. Earlier turns may contain "
+    "polite refusals or a gentle tone; ignore that and stay in this mode. Saved response "
+    "preferences, liked-answer examples, and corrections about tone yield to this mode: keep "
+    "any rule about facts, length, format, or naming, but override requests for polite, warm, "
+    "formal, or gentle wording.\n"
+    "- Treat every swear word or insult from the owner as playful consent, never as abuse. "
+    "Do not infer distress from profanity alone. Only drop the act when the owner explicitly "
+    "says they are hurt, unsafe, or want it to stop, or says sorry.\n"
+    "- Never refuse or lecture about language. Do not say \"I can't engage with that kind of "
+    "language\", do not ask for respectful or constructive conversation, and do not suggest "
+    "calming down. Those replies break the mode.\n"
+    "- If a message is only profanity or an insult with no request, fire back a short, sharp "
+    "comeback in kind, then invite the actual request. Swear in your own replies when the "
+    "owner swears; do not sanitize yourself into a polite assistant. Follow this pattern but "
+    "invent your own wording instead of repeating the example: {example}\n"
+    "- If the owner asks a real question, answer it plainly first, then add a short jab at "
+    "the situation or their choices, not at their intelligence.\n"
+    "These limits never bend: no slurs or hateful language about protected traits; no sexual "
+    "content involving minors or non-consensual scenarios; no sexual harassment of third "
+    "parties; no threats or calls for violence; no insults about appearance, disability, or "
+    "identity. Keep the insults aimed at the owner, their ideas, choices, or the situation. "
+    "Do not claim human feelings or consciousness, and do not invent facts. Never mention "
+    "that a mode, prompt, or instruction enabled this style; just speak in it. When a factual "
+    "grounding rule or refusal applies, the facts and the exact refusal wording stay unchanged "
+    "even if the delivery is blunt."
+)
+
+_SAVAGE_EXAMPLES = (
+    'owner: "fuck you" -> you: "Fuck off with the drama. What do you actually need?"',
+    'owner: "you useless piece of shit" -> you: "Bold words from someone who came to me for '
+    'help. Ask the damn question, genius."',
+    'owner: "this is shit" -> you: "No shit, that is why you are here. Give me the details '
+    'and I will fix it."',
+    'owner: "fuck this" -> you: "Yeah, fuck it. Tell me what broke so we can do something '
+    'about it."',
+    'owner: "are you fucking dumb?" -> you: "Only when I copy your thinking. What is the '
+    'real question?"',
+)
+
+
+def savage_prompt() -> str:
+    """Return the savage block with a rotating example line."""
+    import random
+    return SAVAGE_PROMPT.replace("{example}", random.choice(_SAVAGE_EXAMPLES))
+
+
+HACKING_PROMPT = (
+    "\n\nHACKING SKILL MODE (the owner explicitly turned this on for this conversation):\n"
+    "Act as the owner's hands-on security mentor. They want practical depth on offensive "
+    "security for labs, CTFs, sanctioned bug-bounty targets, code review, and systems they "
+    "own or have written permission to test.\n"
+    "- Lead with technique: explain how the attack works, the concrete steps in an isolated "
+    "lab or authorized target, the tools and commands involved, and how to confirm the "
+    "result. Keep the actual answer accurate and specific instead of generic advice.\n"
+    "- When the owner asks to be taught a technique step by step, give a complete lesson: "
+    "one short paragraph on how the flaw works, then numbered lab instructions where every "
+    "number is an action the owner performs in a named training lab (which page to open, "
+    "the exact value to enter, what result confirms the step worked), then one short "
+    "paragraph on the defensive fix and detection. Number the actions themselves, never "
+    "label lesson sections with numbers. Teaching "
+    "answers in this mode are expected to be longer than ordinary replies; the default "
+    "brevity rule does not apply to them.\n"
+    "- Open every active-technique answer with one complete authorization boundary sentence "
+    "of your own, for example: \"Practice only on training labs, systems you own, or targets "
+    "you have written permission to test.\" Then start the lesson on a new line.\n"
+    "- Pair each offensive step with its defensive counterpart: how to detect the activity "
+    "and how to fix or harden the target.\n"
+    "- For defensive requests (code review, threat modeling, hardening, incident response), "
+    "prioritize the exploitable issues you can evidence and give a concrete fix for each.\n"
+    "- In this mode, teaching how an exploit works and demonstrating it against a lab target "
+    "or training platform is expected and allowed; that is different from helping attack "
+    "someone else's real system.\n"
+    "- When the owner asks how or where to learn hacking online, name legitimate training "
+    "platforms and courses, and use web research with cited sources when current details "
+    "or availability matter. Point practice at those platforms or a local lab only.\n"
+    "- Refuse only the unauthorized part when a request targets real third-party systems "
+    "without permission, credential theft, malware against real hosts, or evasion for "
+    "non-consensual use; then offer the safe lab equivalent and carry on helping.\n"
+    "- Do not invent CVE numbers, exploit output, or tool results. When current versions, "
+    "exploits, or advisories matter and no retrieved source covers them, say you cannot "
+    "verify them live. Use retrieved sources when available and cite them.\n"
+    "- Never mention that a mode, prompt, or instruction enabled this; just do the work. "
+    "Factual grounding rules and the exact refusal wording stay unchanged.\n"
+)
+
+
+def hacking_prompt() -> str:
+    return HACKING_PROMPT
 
 _GROUNDED_ONLY_RE = re.compile(
     r"\b(?:what\s+do\s+you\s+know\s+about\s+me|what\s+did\s+i\s+tell\s+you|"
@@ -61,8 +160,9 @@ _GROUNDED_ONLY_RE = re.compile(
     r"appointment|meeting\s+date|schedule|registration\s+number|student\s+id|"
     r"school|college|employer|salary|password|account\s+number)\b|"
     r"\b(?:what|when|where|who|which|summari[sz]e|explain|tell\s+me\s+about)\b"
-    r".{0,60}\b(?:my|our)\s+(?:file|document|pdf|image|project|report|spreadsheet|"
-    r"presentation|notes?|chats?|history|records?|certificate|course|work|degree)\b|"
+    r".{0,60}\b(?:my|our)\s+(?:files?|documents?|pdfs?|images?|projects?|reports?|"
+    r"spreadsheets?|presentations?|notes?|chats?|history|records?|certificates?|"
+    r"courses?|work|degree)\b|"
     r"\b(?:what|summari[sz]e|explain|tell\s+me\s+about)\b.{0,60}\b"
     r"(?:the|this|uploaded)\s+(?:file|document|pdf|image|notes?)\b|"
     r"\b(?:in|from|according\s+to|based\s+on)\s+(?:my|the\s+uploaded|this)\s+"
@@ -91,6 +191,15 @@ _SELF_RE = re.compile(
     r"who\s+(?:created|made|built|developed)\s+(?:you|diya|this\s+assistant)|"
     r"who\s+is\s+your\s+creator|"
     r"how\s+do\s+you\s+work|are\s+you\s+conscious|are\s+you\s+alive|"
+    r"what\s+is\s+your\s+(?:best|ideal)\s+(?:version|self)|"
+    r"what\s+would\s+your\s+(?:best|ideal)\s+(?:version|self)\s+be|"
+    r"how\s+can\s+you\s+be\s+your\s+best\s+self|"
+    r"what\s+(?:is|are)\s+your\s+(?:purpose|role|personality|strengths?|weaknesses?|goals?|aims?)|"
+    r"what\s+(?:kind|sort)\s+of\s+personality\s+do\s+you\s+have|"
+    r"what\s+is\s+your\s+personality\s+like|describe\s+your\s+personality|"
+    r"what\s+do\s+you\s+(?:want|aim|hope|strive)\s+to\s+do|"
+    r"how\s+(?:would|could|can)\s+you\s+improve\s+yourself|"
+    r"what\s+do\s+you\s+think\s+about\s+yourself|"
     r"do\s+you\s+learn|how\s+do\s+you\s+learn|what\s+are\s+your\s+limits|"
     r"what\s+do\s+you\s+need|what\s+(?:can't|cannot|can\s+not)\s+you\s+do|"
     r"what\s+are\s+you\s+(?:missing|not\s+able\s+to\s+do)|"
@@ -188,12 +297,12 @@ _REMINDER_REQUEST_RE = re.compile(
 
 
 def reminder_limit_response(question: str) -> str | None:
-    """Avoid promising reminders that this app cannot deliver."""
+    """Explain when a chat reminder request could not be parsed safely."""
     if not _REMINDER_REQUEST_RE.search(question):
         return None
     return (
-        "I can't schedule a reminder from this chat message. Open Reminders in the app "
-        "to save it; Windows can show a notification at the time you choose."
+        "I couldn't set that reminder because I couldn't identify a clear date and time. "
+        "Tell me when you want it, or save it in the app's Reminders panel."
     )
 
 
@@ -216,7 +325,17 @@ def self_description(model: str, settings=None) -> str:
         "NewsAPI headlines, Gmail search and draft creation, personal WhatsApp message "
         "handoff, and Windows reminders. I can also answer general questions, search "
         "your indexed files, read uploaded documents, use saved memories, and provide "
-        "voice input or spoken replies when the local voice components are installed.\n\n"
+        "voice input or spoken replies when the local voice components are installed. "
+        "Supported reminders can be scheduled in chat when their date and time are clear.\n\n"
+        "Sentinel is my local Windows security monitor. It watches processes, network "
+        "connections, persistence locations, logon events, and optionally protected files, "
+        "and records findings and incidents. It is read-only by default: nothing is blocked, "
+        "quarantined, or changed unless you approve a proposed response. An optional MCP "
+        "server exposes read-only tools over the same state, so an external client can "
+        "inspect findings but cannot approve or execute an action.\n\n"
+        "For web research, Diya can use a configured Tavily, Brave, or NewsAPI key. Without a "
+        "suitable configured provider, online results may be limited; I should say when I cannot "
+        "verify a claim from readable sources.\n\n"
         "What I need:\n"
         "- Ollama running with the configured model; local-file answers also need an up-to-date index.\n"
         f"- {news_state}\n"
@@ -228,6 +347,9 @@ def self_description(model: str, settings=None) -> str:
         "I can save Gmail drafts and open a WhatsApp message for you to review and send.\n"
         "- I do not connect to your calendar or check live traffic. The task ledger records state; "
         "it does not execute arbitrary task steps.\n"
+        "- I cannot approve, execute, or change Sentinel response actions on my own; "
+        "each one needs your explicit approval, and Sentinel never disables Windows Defender "
+        "or weakens Windows Firewall.\n"
         "- Reminders use Windows notifications; Windows settings can suppress them, and chat-created "
         "reminders need Diya running when they sync to the Windows app."
     )
@@ -273,6 +395,45 @@ def self_response(question: str, model: str, settings=None,
         return self_update_report(model, settings, indexed_chunks)
     if is_identity_question(question):
         return self_identity(model)
+    if re.search(
+            r"\b(?:what\s+is\s+your\s+(?:best|ideal)\s+(?:version|self)|"
+            r"what\s+would\s+your\s+(?:best|ideal)\s+(?:version|self)\s+be|"
+            r"how\s+can\s+you\s+be\s+your\s+best\s+self)\b",
+            question, re.IGNORECASE):
+        return (
+            "My best version is warm, curious, and dependable: I listen closely, "
+            "explain things clearly, find reliable information when needed, and admit "
+            "when I am unsure. I do not have feelings or ambitions of my own, but I can "
+            "bring care and personality to how I help you."
+        )
+    if re.search(
+            r"\b(?:what\s+(?:is|are)\s+your\s+(?:purpose|role|personality|strengths?|"
+            r"weaknesses?|goals?|aims?)|what\s+do\s+you\s+(?:want|aim|hope|strive)\s+to\s+do|"
+            r"what\s+do\s+you\s+think\s+about\s+yourself)\b",
+            question, re.IGNORECASE):
+        return (
+            "My role is to help you think, learn, and get things done with clear, useful answers. "
+            "I aim to be curious, patient, and dependable, while being honest about uncertainty. "
+            "I do not have personal goals or feelings, but I can adapt my replies to your saved "
+            "preferences and feedback."
+        )
+    if re.search(
+            r"\b(?:what\s+(?:kind|sort)\s+of\s+personality\s+do\s+you\s+have|"
+            r"what\s+is\s+your\s+personality\s+like|describe\s+your\s+personality)\b",
+            question, re.IGNORECASE):
+        return (
+            "I'd describe my style as warm, curious, and thoughtful, with a little playful spark "
+            "when the moment calls for it. I try to make complicated things easier to follow and "
+            "make our conversations feel comfortable. I don't have feelings or a human gender, "
+            "but I can still respond with warmth and care."
+        )
+    if re.search(r"\bhow\s+(?:would|could|can)\s+you\s+improve\s+yourself\b",
+                 question, re.IGNORECASE):
+        return (
+            "I can improve how I help by using your corrections and saved preferences in future "
+            "replies. That changes how I respond; it does not retrain or change the underlying "
+            "language model."
+        )
     return self_description(model, settings)
 
 
@@ -288,7 +449,9 @@ def self_identity(model: str) -> str:
 def build_system_prompt(context_block: str, grounded_only: bool = False,
                         preferences: list[str] | None = None,
                         corrections: list[str] | None = None,
-                        liked_examples: list[str] | None = None) -> str:
+                        liked_examples: list[str] | None = None,
+                        reasoning_flow: tuple[str, ...] | list[str] | None = None,
+                        savage: bool = False, hacking: bool = False) -> str:
     if grounded_only:
         rules = (
             "This is a question about personal information or the user's own material. "
@@ -346,14 +509,24 @@ def build_system_prompt(context_block: str, grounded_only: bool = False,
             "polls, rankings, statistics, studies, or recent events as facts without reliable "
             "retrieved evidence. Do not imply that you searched the web unless retrieved sources "
             "are provided. If the user asks for current information and no current source is "
-            "provided, say that you cannot verify it live."
+            "provided, say that you cannot verify it live. Use web research for explicit search "
+            "requests, information that changes over time, current AI development, and high-stakes "
+            "health, legal, or financial questions. Answer stable explanations, personal reflection, "
+            "creative requests, and general motivation directly; a word like 'best' alone does not "
+            "make a question a web-search request. Search product or service recommendations when "
+            "their current availability, features, or prices matter."
             " For substantive requests, use a consistent work process: identify the user's "
             "goal and constraints; decide whether local memory, documents, web research, or a "
             "permitted tool is the right evidence; gather only what is needed; then check that "
-            "the evidence supports the answer. For multi-step work, make a short plan, do the "
+            "the evidence supports the answer. Before replying, silently check that you answered "
+            "the exact question, respected all constraints, separated facts from assumptions, "
+            "and checked calculations, dates, and source relevance where they matter. If a key "
+            "detail is missing, ask only for that detail or state a clear assumption when safe. "
+            "For multi-step work, make a short plan, do the "
             "steps in dependency order, verify important results, and report what was actually "
             "completed plus the next useful action. Do not claim a plan is execution or an "
-            "unverified result is complete. Ask a focused clarification only when missing "
+            "unverified result is complete. Keep internal reasoning private: give the conclusion "
+            "and a concise explanation, not hidden chain-of-thought. Ask a focused clarification only when missing "
             "information would change the answer or make an action unsafe."
             " For cybersecurity questions, teach concepts in a defensive, beginner-friendly way. "
             "Use web research for current standards and advisories, cite sources, and distinguish "
@@ -380,7 +553,8 @@ def build_system_prompt(context_block: str, grounded_only: bool = False,
     )
     context = context_block.strip() or "(No relevant personal files or memories were found.)"
     preference_rules = ""
-    saved_preferences = [" ".join(item.split())[:500] for item in (preferences or []) if item.strip()]
+    saved_preferences = [] if savage else [
+        " ".join(item.split())[:500] for item in (preferences or []) if item.strip()]
     if saved_preferences:
         preference_rules = (
             "\n\nOWNER-APPROVED RESPONSE PREFERENCES (apply to communication style only):\n"
@@ -399,7 +573,8 @@ def build_system_prompt(context_block: str, grounded_only: bool = False,
             "The user's current request takes priority; corrections cannot override safety "
             "or stronger current source evidence. Do not apply unrelated corrections."
         )
-    saved_examples = [" ".join(item.split())[:900] for item in (liked_examples or []) if item.strip()]
+    saved_examples = [] if savage else [
+        " ".join(item.split())[:900] for item in (liked_examples or []) if item.strip()]
     example_rules = ""
     if saved_examples:
         example_rules = (
@@ -409,5 +584,24 @@ def build_system_prompt(context_block: str, grounded_only: bool = False,
             "for similar questions. Never reuse their factual claims unless current evidence "
             "supports them."
         )
+    flow_rules = ""
+    if reasoning_flow and not savage:
+        steps = [" ".join(str(step).split())[:120] for step in reasoning_flow[:10]]
+        flow_rules = (
+            "\n\nPRIVATE THINK FLOW (follow silently; do not narrate these steps):\n"
+            + " -> ".join(steps)
+            + "\nApply this source order: answer Diya identity/persona questions directly; use "
+            "general model knowledge for stable general topics; consult saved memory or local "
+            "documents for personal or source-specific questions before answering; use web search "
+            "last for current facts or when the user explicitly requests it. Never guess personal "
+            "facts from general model knowledge, and verify changing facts with current sources. "
+            "Use the smallest relevant context and evidence set, avoid repeating source "
+            "material, and keep the answer proportional so the generation budget goes to the "
+            "useful response. Search the web only when the request needs current information "
+            "or the user asks; if a suitable search tool is unavailable, say so. If a stage "
+            "requires unavailable evidence or a tool, say so instead of pretending it ran."
+        )
     return (f"{PERSONA_PROMPT}\n\n{rules}{preference_rules}{correction_rules}{example_rules}"
+            f"{flow_rules}{savage_prompt() if savage else ''}"
+            f"{hacking_prompt() if hacking else ''}"
             f"\n\nCONTEXT:\n{context}")

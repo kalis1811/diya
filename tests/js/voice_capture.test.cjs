@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const {SpeechVad, encodePcmWav} = require('../../brain/static/voice_capture.js');
+const {SpeechVad, encodePcmWav, float32ToPcm16} = require('../../brain/static/voice_capture.js');
 
 const frame = (amplitude, length = 2048) => new Float32Array(length).fill(amplitude);
 
@@ -50,4 +50,9 @@ test('WAV encoder resamples mono float input to 16-bit 16 kHz PCM', () => {
   assert.equal(view.getUint16(34, true), 16);
   assert.equal(view.getUint32(40, true), 3200);
   assert.equal(wav.byteLength, 3244);
+});
+
+test('PCM conversion clamps to the 16-bit range for the live socket', () => {
+  const pcm = float32ToPcm16(new Float32Array([0, 1, -1, 2, -2, 0.5]));
+  assert.deepEqual([...pcm], [0, 32767, -32768, 32767, -32768, 16383]);
 });

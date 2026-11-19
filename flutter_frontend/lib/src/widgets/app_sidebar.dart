@@ -1,9 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/diya_tokens.dart';
+import 'diya_primitives.dart';
 import 'voice_mark.dart';
+
+/// Top-level surfaces the shell can show next to the conversation.
+enum AppView { chat, knowledge, sentinel }
 
 /// Navigation rail: a 76px icon rail that expands to labelled tiles on hover
 /// or when pinned, and stays fully expanded inside the mobile drawer.
@@ -12,9 +17,13 @@ class AppSidebar extends StatefulWidget {
     required this.conversations,
     required this.activeId,
     required this.mongoReady,
+    required this.view,
+    required this.onChat,
     required this.onNew,
     required this.onMemories,
     required this.onKnowledge,
+    required this.onSentinel,
+    required this.onVoice,
     required this.onReminders,
     required this.onConnections,
     required this.onAdmin,
@@ -30,9 +39,13 @@ class AppSidebar extends StatefulWidget {
   final List<Map<String, dynamic>> conversations;
   final String? activeId;
   final bool mongoReady;
+  final AppView view;
+  final VoidCallback onChat;
   final VoidCallback onNew;
   final VoidCallback onMemories;
   final VoidCallback onKnowledge;
+  final VoidCallback onSentinel;
+  final VoidCallback onVoice;
   final VoidCallback onReminders;
   final VoidCallback onConnections;
   final VoidCallback onAdmin;
@@ -49,11 +62,13 @@ class AppSidebar extends StatefulWidget {
 
 class _AppSidebarState extends State<AppSidebar> {
   static const double _railWidth = 76;
-  static const double _panelWidth = 252;
+  static const double _panelWidth = 280;
 
   Timer? _expandTimer;
   bool _hovered = false;
-  bool _pinned = false;
+  // Keep the desktop navigation labels visible by default, like the Stitch
+  // workspace. The chevron still lets the user collapse it to an icon rail.
+  bool _pinned = true;
 
   bool get _expanded => widget.forceExpanded || _pinned || _hovered;
 
@@ -93,9 +108,7 @@ class _AppSidebarState extends State<AppSidebar> {
             : _railWidth,
         decoration: BoxDecoration(
           color: c.navBg,
-          border: Border(
-            right: BorderSide(color: c.navText.withValues(alpha: .07)),
-          ),
+          border: Border(right: BorderSide(color: c.hairline)),
         ),
         child: SafeArea(
           child: ClipRect(
@@ -110,28 +123,58 @@ class _AppSidebarState extends State<AppSidebar> {
                   onExpand: () => setState(() => _pinned = true),
                 ),
                 _NewConversationTile(expanded: expanded, onTap: widget.onNew),
-                const SizedBox(height: DiyaSpacing.s2),
-                if (expanded) const _SectionLabel('Your space'),
+                const SizedBox(height: DiyaSpacing.s3),
+                if (expanded)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      DiyaSpacing.s5,
+                      DiyaSpacing.s1,
+                      DiyaSpacing.s4,
+                      DiyaSpacing.s1,
+                    ),
+                    child: MonoLabel('Workspace', letterSpacing: 1.6),
+                  ),
                 _RailItem(
-                  icon: Icons.bookmark_border_rounded,
-                  label: 'Things Diya remembers',
+                  icon: Icons.chat_bubble_outline_rounded,
+                  label: 'Chat workspace',
+                  expanded: expanded,
+                  active: widget.view == AppView.chat,
+                  onTap: widget.onChat,
+                ),
+                _RailItem(
+                  icon: Icons.library_books_outlined,
+                  label: 'Saved knowledge',
+                  expanded: expanded,
+                  active: widget.view == AppView.knowledge,
+                  onTap: widget.onKnowledge,
+                ),
+                _RailItem(
+                  icon: Icons.shield_outlined,
+                  label: 'Sentinel security',
+                  expanded: expanded,
+                  active: widget.view == AppView.sentinel,
+                  onTap: widget.onSentinel,
+                ),
+                _RailItem(
+                  icon: Icons.person_outline_rounded,
+                  label: 'Personal memories',
                   expanded: expanded,
                   onTap: widget.onMemories,
                 ),
                 _RailItem(
-                  icon: Icons.library_books_outlined,
-                  label: 'Knowledge base',
+                  icon: Icons.graphic_eq_rounded,
+                  label: 'Voice mode',
                   expanded: expanded,
-                  onTap: widget.onKnowledge,
+                  onTap: widget.onVoice,
                 ),
                 _RailItem(
-                  icon: Icons.notifications_outlined,
+                  icon: Icons.notifications_none_rounded,
                   label: 'Reminders',
                   expanded: expanded,
                   onTap: widget.onReminders,
                 ),
                 _RailItem(
-                  icon: Icons.link_rounded,
+                  icon: Icons.share_outlined,
                   label: 'Connections',
                   expanded: expanded,
                   onTap: widget.onConnections,
@@ -142,17 +185,18 @@ class _AppSidebarState extends State<AppSidebar> {
                   expanded: expanded,
                   onTap: widget.onAdmin,
                 ),
-                Divider(
-                  height: DiyaSpacing.s5,
-                  indent: expanded ? DiyaSpacing.s3 : DiyaSpacing.s5,
-                  endIndent: expanded ? DiyaSpacing.s3 : DiyaSpacing.s5,
-                  color: c.navText.withValues(alpha: .08),
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: expanded ? DiyaSpacing.s4 : DiyaSpacing.s5,
+                    vertical: DiyaSpacing.s3,
+                  ),
+                  child: Hairline(color: c.navText.withValues(alpha: .08)),
                 ),
-                if (expanded) const _SectionLabel('Recent conversations'),
+                if (expanded) const _SectionLabel('Recent chats'),
                 if (expanded && !widget.mongoReady)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(
-                      DiyaSpacing.s4,
+                      DiyaSpacing.s5,
                       DiyaSpacing.s1,
                       DiyaSpacing.s4,
                       DiyaSpacing.s2,
@@ -162,7 +206,7 @@ class _AppSidebarState extends State<AppSidebar> {
                       style: TextStyle(
                         color: c.navTextMuted,
                         fontSize: 12,
-                        height: 1.4,
+                        height: 1.45,
                       ),
                     ),
                   ),
@@ -176,7 +220,7 @@ class _AppSidebarState extends State<AppSidebar> {
                         )
                       : _RailItem(
                           icon: Icons.forum_outlined,
-                          label: 'Recent conversations',
+                          label: 'Recent chats',
                           expanded: false,
                           onTap: () => setState(() => _pinned = true),
                         ),
@@ -186,6 +230,7 @@ class _AppSidebarState extends State<AppSidebar> {
                   mongoReady: widget.mongoReady,
                   themeModeIcon: widget.themeModeIcon,
                   onToggleTheme: widget.onToggleTheme,
+                  onShowAdmin: widget.onAdmin,
                   onDisconnect: widget.onDisconnect,
                 ),
               ],
@@ -217,12 +262,17 @@ class _Header extends StatelessWidget {
     final c = DiyaTokens.of(context);
     if (!expanded) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(0, DiyaSpacing.s5, 0, DiyaSpacing.s4),
+        padding: const EdgeInsets.fromLTRB(
+          0,
+          DiyaSpacing.s5,
+          0,
+          DiyaSpacing.s4,
+        ),
         child: Center(
           child: Tooltip(
             message: 'Expand navigation',
             child: InkWell(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
               onTap: onExpand,
               child: const Padding(
                 padding: EdgeInsets.all(4),
@@ -242,44 +292,54 @@ class _Header extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const VoiceMark(size: 32),
-          const SizedBox(width: DiyaSpacing.s3),
+          const VoiceMark(size: 30),
+          const SizedBox(width: DiyaSpacing.s2 + 2),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Text(
-                  'diya',
-                  style: TextStyle(
-                    color: c.navText,
-                    fontSize: 22,
-                    height: 1,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -1,
+                Flexible(
+                  child: Text(
+                    'Diya',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.navText,
+                      fontSize: 21,
+                      height: 1,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -.8,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  'your AI assistant',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: c.navTextMuted, fontSize: 11.5),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: c.navText.withValues(alpha: .07),
+                    borderRadius: BorderRadius.circular(DiyaSpacing.rPill),
+                    border: Border.all(
+                      color: c.navText.withValues(alpha: .08),
+                    ),
+                  ),
+                  child: MonoLabel(
+                    DiyaType.version,
+                    size: 9,
+                    letterSpacing: .8,
+                    color: c.navTextMuted,
+                  ),
                 ),
               ],
             ),
           ),
           if (showPin)
-            IconButton(
+            SoftIconButton(
+              icon: pinned
+                  ? Icons.keyboard_double_arrow_left_rounded
+                  : Icons.keyboard_double_arrow_right_rounded,
               tooltip: pinned ? 'Collapse navigation' : 'Keep navigation open',
-              visualDensity: VisualDensity.compact,
               onPressed: onTogglePin,
-              icon: Icon(
-                pinned
-                    ? Icons.keyboard_double_arrow_left_rounded
-                    : Icons.keyboard_double_arrow_right_rounded,
-                size: 18,
-                color: c.navTextMuted,
-              ),
+              diameter: 32,
+              color: c.navTextMuted,
             ),
         ],
       ),
@@ -296,38 +356,58 @@ class _NewConversationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = DiyaTokens.of(context);
+    final apple = defaultTargetPlatform == TargetPlatform.macOS;
     final button = Material(
-      color: c.accent,
-      borderRadius: BorderRadius.circular(11),
+      color: c.navText.withValues(alpha: .06),
+      shape: StadiumBorder(
+        side: BorderSide(color: c.navText.withValues(alpha: .09)),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(11),
         onTap: onTap,
-        hoverColor: c.accentBright.withValues(alpha: .18),
+        hoverColor: c.navText.withValues(alpha: .08),
         child: SizedBox(
-          height: 42,
+          height: 44,
           child: Row(
             mainAxisAlignment: expanded
                 ? MainAxisAlignment.start
                 : MainAxisAlignment.center,
             children: [
               SizedBox(
-                width: expanded ? 38 : null,
-                child: Icon(Icons.add_rounded, size: 20, color: c.onAccent),
+                width: expanded ? 44 : null,
+                child: Icon(Icons.add_rounded, size: 19, color: c.navText),
               ),
               if (expanded)
                 Expanded(
                   child: Text(
-                    'New conversation',
+                    'New chat',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: c.onAccent,
+                      color: c.navText,
                       fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
-              if (expanded) const SizedBox(width: DiyaSpacing.s3),
+              if (expanded)
+                Container(
+                  margin: const EdgeInsets.only(right: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: c.navText.withValues(alpha: .06),
+                    borderRadius: BorderRadius.circular(DiyaSpacing.rPill),
+                  ),
+                  child: MonoLabel(
+                    apple ? '⌘K' : 'Ctrl K',
+                    size: 9.5,
+                    letterSpacing: .4,
+                    color: c.navTextMuted,
+                  ),
+                ),
             ],
           ),
         ),
@@ -340,7 +420,7 @@ class _NewConversationTile extends StatelessWidget {
       ),
       child: expanded
           ? button
-          : Tooltip(message: 'New conversation', child: button),
+          : Tooltip(message: 'New chat', child: button),
     );
   }
 }
@@ -353,21 +433,15 @@ class _SectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(
-      DiyaSpacing.s4,
-      DiyaSpacing.s4,
+      DiyaSpacing.s5,
+      DiyaSpacing.s1,
       DiyaSpacing.s4,
       DiyaSpacing.s1,
     ),
-    child: Text(
+    child: MonoLabel(
       text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        color: DiyaTokens.of(context).navTextMuted,
-        fontSize: 11,
-        fontWeight: FontWeight.w700,
-        letterSpacing: .8,
-      ),
+      letterSpacing: 1.6,
+      color: DiyaTokens.of(context).navTextMuted,
     ),
   );
 }
@@ -399,24 +473,24 @@ class _RailItem extends StatelessWidget {
         vertical: 1,
       ),
       child: Material(
-        color: active ? c.navText.withValues(alpha: .10) : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        color: active ? c.navText.withValues(alpha: .07) : Colors.transparent,
+        borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
           onTap: onTap,
-          hoverColor: c.navText.withValues(alpha: .06),
+          hoverColor: c.navText.withValues(alpha: .05),
           child: SizedBox(
-            height: 42,
+            height: 40,
             child: Row(
               mainAxisAlignment: expanded
                   ? MainAxisAlignment.start
                   : MainAxisAlignment.center,
               children: [
                 SizedBox(
-                  width: expanded ? 36 : null,
+                  width: expanded ? 40 : null,
                   child: Icon(
                     icon,
-                    size: 19,
+                    size: 18,
                     color: active ? c.navTeal : color,
                   ),
                 ),
@@ -464,7 +538,7 @@ class _ConversationList extends StatelessWidget {
     if (conversations.isEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(
-          DiyaSpacing.s4,
+          DiyaSpacing.s5,
           DiyaSpacing.s1,
           DiyaSpacing.s4,
           DiyaSpacing.s3,
@@ -484,7 +558,7 @@ class _ConversationList extends StatelessWidget {
         final title = item['title']?.toString().trim();
         return _RailItem(
           icon: Icons.chat_bubble_outline_rounded,
-          label: title?.isNotEmpty == true ? title! : 'New conversation',
+          label: title?.isNotEmpty == true ? title! : 'New chat',
           expanded: true,
           active: id == activeId,
           onTap: () => onOpen(id),
@@ -518,6 +592,7 @@ class _Footer extends StatelessWidget {
     required this.mongoReady,
     required this.themeModeIcon,
     required this.onToggleTheme,
+    required this.onShowAdmin,
     required this.onDisconnect,
   });
 
@@ -525,88 +600,148 @@ class _Footer extends StatelessWidget {
   final bool mongoReady;
   final IconData themeModeIcon;
   final VoidCallback onToggleTheme;
+  final VoidCallback onShowAdmin;
   final VoidCallback onDisconnect;
 
   @override
   Widget build(BuildContext context) {
     final c = DiyaTokens.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: c.navText.withValues(alpha: .08)),
+    final saveColor = mongoReady ? c.navTeal : c.accentBright;
+    if (!expanded) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(
+          DiyaSpacing.s3,
+          DiyaSpacing.s2,
+          DiyaSpacing.s3,
+          DiyaSpacing.s4,
         ),
-      ),
-      padding: const EdgeInsets.symmetric(
-        horizontal: DiyaSpacing.s2,
-        vertical: DiyaSpacing.s2,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _RailItem(
-            icon: themeModeIcon,
-            label: 'Toggle light / dark',
-            expanded: expanded,
-            onTap: onToggleTheme,
-          ),
-          _RailItem(
-            icon: Icons.settings_outlined,
-            label: 'Connection settings',
-            expanded: expanded,
-            onTap: onDisconnect,
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                DiyaSpacing.s3,
-                DiyaSpacing.s2,
-                DiyaSpacing.s3,
-                DiyaSpacing.s1,
+        child: Tooltip(
+          message: mongoReady ? 'Local user · saved' : 'Local user · not saved',
+          child: InkWell(
+            borderRadius: BorderRadius.circular(DiyaSpacing.rPill),
+            onTap: onShowAdmin,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: c.navText.withValues(alpha: .08),
+                border: Border.all(color: c.navText.withValues(alpha: .1)),
               ),
-              child: Row(
+              child: Icon(Icons.person_outline_rounded, size: 20, color: c.navText),
+            ),
+          ),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        DiyaSpacing.s3,
+        DiyaSpacing.s2,
+        DiyaSpacing.s3,
+        DiyaSpacing.s4,
+      ),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+        decoration: BoxDecoration(
+          color: c.navText.withValues(alpha: .04),
+          borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
+          border: Border.all(color: c.navText.withValues(alpha: .07)),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: c.navText.withValues(alpha: .1),
+              ),
+              child: Icon(
+                Icons.person_outline_rounded,
+                size: 18,
+                color: c.navText,
+              ),
+            ),
+            const SizedBox(width: DiyaSpacing.s2 + 2),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: mongoReady ? c.success : c.warning,
-                      shape: BoxShape.circle,
+                  Text(
+                    'Local user',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.navText,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  const SizedBox(width: DiyaSpacing.s2),
-                  Expanded(
-                    child: Text(
-                      mongoReady ? 'Chats saved' : 'History not saved',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.navTextMuted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                  const SizedBox(height: 2),
+                  Row(
+                    children: [
+                      StatusDot(color: saveColor, size: 5),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          mongoReady
+                              ? 'Local sanctuary · saved'
+                              : 'Local sanctuary · not saved',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.navTextMuted,
+                            fontSize: 11,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
-            )
-          else
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: DiyaSpacing.s2),
-              child: Tooltip(
-                message: mongoReady ? 'Chats saved' : 'History not saved',
-                child: Center(
-                  child: Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: mongoReady ? c.success : c.warning,
-                      shape: BoxShape.circle,
-                    ),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'Workspace options',
+              padding: EdgeInsets.zero,
+              icon: Icon(
+                Icons.more_horiz_rounded,
+                size: 18,
+                color: c.navTextMuted,
+              ),
+              onSelected: (value) {
+                switch (value) {
+                  case 'theme':
+                    onToggleTheme();
+                  case 'owner':
+                    onShowAdmin();
+                  case 'disconnect':
+                    onDisconnect();
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'theme',
+                  child: Row(
+                    children: [
+                      Icon(themeModeIcon, size: 16, color: c.accent),
+                      const SizedBox(width: 8),
+                      const Text('Toggle light / dark'),
+                    ],
                   ),
                 ),
-              ),
+                const PopupMenuItem(
+                  value: 'owner',
+                  child: Text('Owner status'),
+                ),
+                const PopupMenuItem(
+                  value: 'disconnect',
+                  child: Text('Connection settings'),
+                ),
+              ],
             ),
-        ],
+          ],
+        ),
       ),
     );
   }

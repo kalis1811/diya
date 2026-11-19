@@ -6,6 +6,18 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
+_PRODUCT_RECOMMENDATION_RE = re.compile(
+    r"\b(?:best|better|recommend(?:ation)?|top\s+\d+)\b.{0,100}\b"
+    r"(?:game|phone|laptop|computer|tablet|app|software|tool|product|service|"
+    r"restaurant|hotel|destination|course|book|camera|headphones?|car|brand|"
+    r"model|plan|provider|platform)\b|"
+    r"\b(?:game|phone|laptop|computer|tablet|app|software|tool|product|service|"
+    r"restaurant|hotel|destination|course|book|camera|headphones?|car|brand|"
+    r"model|plan|provider|platform)\b.{0,100}\b(?:best|better|recommend(?:ation)?|top\s+\d+)\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass
 class ReasoningContext:
     request: str
@@ -55,9 +67,35 @@ class ReasoningPipeline:
 
     @staticmethod
     def _default_plan(request: str, intent: str) -> tuple[str, ...]:
-        if len(request.split()) > 18 or re.search(r"\b(and then|after that|compare|multiple)\b", request, re.I):
-            return (f"understand:{intent}", "collect_required_evidence", "execute_permitted_operations", "verify_result")
-        return (f"understand:{intent}", "execute_permitted_operations", "verify_result")
+        """Build a request-specific flow instead of a generic three-step plan."""
+        steps = [
+            "understand_request_and_check_persona_self",
+            "use_llm_general_knowledge_for_stable_questions",
+            "check_local_data_for_personal_or_source_specific_questions",
+            "manage_context_and_token_budget",
+        ]
+        if re.search(r"\b(?:my|remember|i told you|what did i say|personal memory)\b",
+                     request, re.I):
+            steps.append("retrieve_relevant_saved_memory")
+        if re.search(r"\b(?:document|notes?|file|pdf|according to|uploaded)\b",
+                     request, re.I):
+            steps.append("retrieve_relevant_local_documents")
+        if (re.search(r"\b(?:latest|current|today|recent|news|search online|on the web|"
+                      r"ai development|ai coding|ai programming|ai developer tools?|"
+                      r"llm development)\b", request, re.I)
+                or _PRODUCT_RECOMMENDATION_RE.search(request)):
+            steps.append("search_web_last_for_relevant_current_evidence_if_available")
+        if re.search(r"\b(?:open|launch|visit|email|calendar|send|create|schedule)\b",
+                     request, re.I):
+            steps.append("check_permitted_tools_and_required_approval")
+        if re.search(
+                r"\b(?:compare|trade[- ]?offs?|pros and cons|analy[sz]e|debug|"
+                r"troubleshoot|calculate|derive|prove|plan|design|step[- ]by[- ]step|"
+                r"and then|after that|multiple)\b", request, re.I
+        ) or len(request.split()) > 18:
+            steps.append("break_down_and_solve_in_dependency_order")
+        steps.extend(("draft_answer_from_relevant_evidence", "verify_answer_and_uncertainty"))
+        return tuple(steps)
 
     def understand(self, request: str) -> ReasoningContext:
         request = request.strip()
@@ -83,6 +121,9 @@ class ReasoningPipeline:
             return ReasoningResult("Please tell me what you need.", context, False)
         memory = self.retrieve_memory(context.request) if context.needs_memory else []
         rag = self.retrieve_rag(context.request) if context.needs_rag else []
+        context.evidence.extend(
+            str(item)[:500] for item in [*memory, *rag] if item is not None
+        )
         if self.tools and context.needs_tools:
             answer, evidence = self.tools(context.intent, context.request)
             context.evidence.extend(evidence)

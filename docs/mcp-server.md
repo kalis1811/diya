@@ -40,6 +40,10 @@ Diya provides a local stdio MCP server so MCP-compatible applications can ask
 Diya questions and inspect its local knowledge base. The MCP server delegates
 to Diya's HTTP API; it does not open the embedded Qdrant index itself.
 
+For ChatGPT, Claude, or Cursor over a Cloudflare Tunnel, use the authenticated
+Streamable HTTP transport described in [remote-mcp.md](remote-mcp.md). It exposes
+the same read-only tools; the local stdio setup below needs no tunnel.
+
 ## Available tools
 
 - `diya_ask`: asks Diya a local chat/RAG question and returns its answer,
@@ -47,6 +51,13 @@ to Diya's HTTP API; it does not open the embedded Qdrant index itself.
   save memories, open a browser, or fetch current news.
 - `diya_list_knowledge`: lists indexed document names and the chunk count.
 - `diya_status`: reports API readiness, configured models, and indexed chunks.
+
+When Sentinel is enabled, six read-only security tools are also exposed:
+`sentinel_status`, `sentinel_findings`, `sentinel_incidents`,
+`sentinel_connections`, `sentinel_report`, and `sentinel_scan`. They delegate to
+the local Sentinel API. Approval and execution endpoints are intentionally not
+available over MCP, so a client can inspect security state but never decide on
+or apply a response action. See [the Sentinel guide](sentinel.md).
 
 The MCP tools do not create conversations or change Diya's data. Start Diya first so its API is available on
 `127.0.0.1:8400` (or the configured `BRAIN_API_PORT`).

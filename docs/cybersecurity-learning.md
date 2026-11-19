@@ -5,6 +5,32 @@ reference material and does not change or fine tune the language model. Diya's
 web research answers can change as sources change; indexed local documents stay
 available to retrieval until they are re-indexed.
 
+## Hacking mode
+
+The composer has a **Hacking** switch next to **Savage**. It turns on a manual,
+per-conversation security tutoring mode:
+
+- Questions are answered with technique first: how the attack works, the lab
+  steps and tools, and the result to check for.
+- Every active step is framed by the authorization boundary: a system you own,
+  written permission, or a training platform such as PortSwigger Web Security
+  Academy, TryHackMe, picoCTF, OverTheWire, or Hack The Box.
+- Each offensive step is paired with its defensive counterpart (detection and
+  fix), and defensive requests (code review, hardening, incident response) get
+  concrete, evidence-based findings.
+- Asking something like "can I learn more about hacking skills on the internet"
+  returns a curated, linked list of legitimate training platforms (PortSwigger,
+  TryHackMe, picoCTF, OverTheWire, Hack The Box, plus OWASP/CISA/NICE) with the
+  rules for using them, instead of a generic summary or an unvetted web round-trip.
+- Off-topic requests do not turn it on; unlike Savage, only the switch (or the
+  conversation mode API) changes it. The mode persists with the conversation
+  when MongoDB storage is available and is sent in the live voice session
+  hello, so voice questions get the same treatment.
+
+The boundaries do not move: no help compromising third-party systems without
+authorization, no credential theft or malware against real hosts, and no
+evasion guidance for non-consensual use.
+
 ## A beginner path
 
 1. **Start with security basics.** Learn accounts, authentication, updates,

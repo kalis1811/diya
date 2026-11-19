@@ -7,7 +7,10 @@ import re
 import httpx
 
 from brain.config import Settings
-from brain.research import GoogleNewsRSSSearchProvider, TavilySearchProvider
+from brain.research import (
+    GoogleNewsRSSSearchProvider, TavilySearchProvider,
+    _AI_DEVELOPMENT_RE, _AI_UPDATE_QUERY_RE,
+)
 
 _TOP_HEADLINES_URL = "https://newsapi.org/v2/top-headlines"
 _NEWS_REQUEST = re.compile(
@@ -34,6 +37,11 @@ _COUNTRY_SEARCH_TERMS = {"in": "India", "us": "United States", "gb": "United Kin
 
 
 def is_news_request(question: str) -> bool:
+    # Product/tool update questions need dated, full-page research and citations.
+    # The generic headline matcher would otherwise intercept phrases like
+    # "recent updates to AI coding assistants" and return raw search snippets.
+    if _AI_DEVELOPMENT_RE.search(question) and _AI_UPDATE_QUERY_RE.search(question):
+        return False
     return bool(_NEWS_REQUEST.search(question))
 
 

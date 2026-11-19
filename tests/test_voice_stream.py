@@ -25,6 +25,16 @@ def test_sentence_segmenter_waits_for_phrase_boundaries_and_flushes_final_text()
     assert segmenter.feed("", final=True) == ["Second sentence"]
 
 
+def test_segmenter_speaks_first_clause_before_the_sentence_ends():
+    segmenter = SpeechSegmenter()
+    parts = segmenter.feed(
+        "The weather today, as you probably guessed from the sky, "
+        "is going to rain for most of the afternoon.")
+    assert parts == ["The weather today, as you probably guessed from the sky,"]
+    assert segmenter.feed("", final=True) == [
+        "is going to rain for most of the afternoon."]
+
+
 def test_sentence_segmenter_does_not_split_inside_code_or_urls():
     segmenter = SpeechSegmenter()
     assert segmenter.feed("Read https://example.com/a.b. Then run ") == [
@@ -175,10 +185,53 @@ def test_voice_stream_emits_audio_segments_between_text_deltas():
     events = [json.loads(line[6:]) for line in response.text.splitlines()
               if line.startswith("data: ")]
     assert response.status_code == 200
-    assert events[0]["type"] == "delta"
+    assert events[0] == {"type": "mode", "savage": False, "hacking": False}
+    assert events[1]["type"] == "delta"
     assert events[-1]["type"] == "final"
     assert "".join(event.get("text", "") for event in events) == "Hello there. This is the end."
     assert sum(event["type"] == "audio" for event in events) == 2
     audio = [base64.b64decode(event["audio_base64"]) for event in events
              if event["type"] == "audio"]
     assert audio == [b"WAV:Hello there.", b"WAV:This is the end."]
+
+
+def test_voice_ask_stream_reports_transcription_and_total_timings():
+    from types import SimpleNamespace
+
+    class FakeStt:
+        def transcribe(self, _audio):
+            return SimpleNamespace(text="Read my notes.", confidence=0.9, language="en")
+
+    class FakeTts:
+        def synthesize(self, text):
+            return ("WAV:" + text).encode()
+
+    class FakeEngine:
+        def query_stream(self, *_args, **_kwargs):
+            yield {"type": "delta", "text": "Here is the note. "}
+            yield {"type": "delta", "text": "It is short."}
+            yield {"type": "final", "sources": [], "timing": {}}
+
+    settings = Settings(admin_username="admin", admin_password="test-password",
+                        voice_warmup=False)
+    app = create_app(engine=FakeEngine(), settings=settings,
+                     tts=FakeTts(), stt=FakeStt())
+    token = base64.b64encode(b"admin:test-password").decode()
+
+    async def request():
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+                headers={"Authorization": f"Basic {token}"}) as client:
+            return await client.post("/voice/ask/stream",
+                                     files={"file": ("u.wav", b"wav")})
+
+    response = asyncio.run(request())
+    events = [json.loads(line[6:]) for line in response.text.splitlines()
+              if line.startswith("data: ")]
+    transcript = next(event for event in events if event["type"] == "transcript")
+    final = next(event for event in events if event["type"] == "final")
+    assert isinstance(transcript["transcribe_ms"], int)
+    assert transcript["transcribe_ms"] >= 0
+    assert isinstance(final["timing"]["voice_total_ms"], int)
+    assert final["timing"]["voice_total_ms"] >= transcript["transcribe_ms"]
+    assert final["timing"]["time_to_first_audio_ms"] is not None

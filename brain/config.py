@@ -19,6 +19,9 @@ _DEFAULTS = {
     "BRAIN_TOP_K": "5",
     "BRAIN_API_PORT": "8400",
     "BRAIN_API_HOST": "127.0.0.1",
+    "BRAIN_MCP_PUBLIC_URL": "",
+    "BRAIN_MCP_HTTP_HOST": "127.0.0.1",
+    "BRAIN_MCP_HTTP_PORT": "8401",
     "BRAIN_KEEP_ALIVE": "30m",
     "BRAIN_DEEP_THINK_MAX_TOKENS": "3072",
     "BRAIN_MIN_SCORE": "0.25",
@@ -30,6 +33,8 @@ _DEFAULTS = {
     "BRAIN_PIPER_LENGTH_SCALE": "1.0",
     "BRAIN_PIPER_SENTENCE_SILENCE": "0.2",
     "BRAIN_PIPER_TIMEOUT_SECONDS": "60",
+    "BRAIN_VOICE_WARMUP": "on",
+    "BRAIN_TTS_CACHE_ENTRIES": "64",
     "BRAIN_VOSK_MODEL": "vosk-model-small-en-us-0.15",
     "BRAIN_VOSK_LANGUAGE": "en",
     "BRAIN_WHISPER_MODEL": "small",
@@ -55,6 +60,12 @@ _DEFAULTS = {
     "BRAIN_BRAVE_SEARCH_API_KEY": "",
     "BRAIN_TAVILY_API_KEY": "",
     "BRAIN_WHATSAPP_DEFAULT_PHONE": "",
+    "BRAIN_SENTINEL_ENABLED": "off",
+    "BRAIN_SENTINEL_RETENTION_DAYS": "30",
+    "BRAIN_SENTINEL_POLL_SECONDS": "15",
+    "BRAIN_SENTINEL_DIR": "",
+    "BRAIN_SENTINEL_PROTECTED_PATHS": "",
+    "BRAIN_SENTINEL_FIREWALL_RULES": "off",
 }
 
 
@@ -76,6 +87,7 @@ class Settings:
     llm_model: str = _DEFAULTS["BRAIN_LLM_MODEL"]
     llm_provider: str = _DEFAULTS["BRAIN_LLM_PROVIDER"]
     ollama_num_gpu: int | None = None
+    ollama_num_ctx: int = 8192
     embed_backend: str = _DEFAULTS["BRAIN_EMBED_BACKEND"]
     embed_model: str = _DEFAULTS["BRAIN_EMBED_MODEL"]
     sie_url: str = _DEFAULTS["BRAIN_SIE_URL"]
@@ -86,6 +98,10 @@ class Settings:
     top_k: int = int(_DEFAULTS["BRAIN_TOP_K"])
     api_port: int = int(_DEFAULTS["BRAIN_API_PORT"])
     api_host: str = _DEFAULTS["BRAIN_API_HOST"]
+    mcp_public_url: str = _DEFAULTS["BRAIN_MCP_PUBLIC_URL"]
+    mcp_http_host: str = _DEFAULTS["BRAIN_MCP_HTTP_HOST"]
+    mcp_http_port: int = int(_DEFAULTS["BRAIN_MCP_HTTP_PORT"])
+    mcp_oauth_store: Path = PROJECT_ROOT / "data" / "secrets" / "mcp_oauth.json"
     keep_alive: str = _DEFAULTS["BRAIN_KEEP_ALIVE"]
     deep_think_max_tokens: int = int(_DEFAULTS["BRAIN_DEEP_THINK_MAX_TOKENS"])
     min_score: float = float(_DEFAULTS["BRAIN_MIN_SCORE"])
@@ -97,6 +113,8 @@ class Settings:
     piper_length_scale: float = float(_DEFAULTS["BRAIN_PIPER_LENGTH_SCALE"])
     piper_sentence_silence: float = float(_DEFAULTS["BRAIN_PIPER_SENTENCE_SILENCE"])
     piper_timeout_seconds: int = int(_DEFAULTS["BRAIN_PIPER_TIMEOUT_SECONDS"])
+    voice_warmup: bool = True
+    tts_cache_entries: int = int(_DEFAULTS["BRAIN_TTS_CACHE_ENTRIES"])
     vosk_model: str = _DEFAULTS["BRAIN_VOSK_MODEL"]
     vosk_language: str = _DEFAULTS["BRAIN_VOSK_LANGUAGE"]
     whisper_model: str = _DEFAULTS["BRAIN_WHISPER_MODEL"]
@@ -123,6 +141,12 @@ class Settings:
     brave_search_api_key: str = _DEFAULTS["BRAIN_BRAVE_SEARCH_API_KEY"]
     tavily_api_key: str = _DEFAULTS["BRAIN_TAVILY_API_KEY"]
     whatsapp_default_phone: str = _DEFAULTS["BRAIN_WHATSAPP_DEFAULT_PHONE"]
+    sentinel_enabled: bool = False
+    sentinel_retention_days: int = int(_DEFAULTS["BRAIN_SENTINEL_RETENTION_DAYS"])
+    sentinel_poll_seconds: int = int(_DEFAULTS["BRAIN_SENTINEL_POLL_SECONDS"])
+    sentinel_dir: Path = PROJECT_ROOT / "data" / "sentinel"
+    sentinel_protected_paths: tuple[Path, ...] = ()
+    sentinel_firewall_rules: bool = False
 
     def __post_init__(self) -> None:
         if self.autonomy_level not in range(4):
@@ -133,6 +157,10 @@ class Settings:
             raise ValueError("embed_backend must be 'ollama' or 'sie'")
         if self.llm_provider.casefold() != "ollama":
             raise ValueError("llm_provider currently supports only 'ollama'")
+        if self.mcp_http_host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("mcp_http_host must stay on loopback")
+        if not 1024 <= self.mcp_http_port <= 65535:
+            raise ValueError("mcp_http_port must be between 1024 and 65535")
         if self.web_search_provider.casefold() not in {
                 "newsapi", "brave", "tavily", "google", "google-news-rss"}:
             raise ValueError(
@@ -145,6 +173,8 @@ class Settings:
             raise ValueError("piper_sentence_silence must be between 0 and 2 seconds")
         if self.piper_timeout_seconds not in range(5, 301):
             raise ValueError("piper_timeout_seconds must be between 5 and 300")
+        if self.tts_cache_entries < 0:
+            raise ValueError("tts_cache_entries must be zero or greater")
         if self.vosk_language not in {"en", "ta"}:
             raise ValueError("vosk_language must be 'en' or 'ta'")
         if self.whisper_device not in {"cpu", "cuda"}:
@@ -159,6 +189,12 @@ class Settings:
             raise ValueError("vad_min_speech_ms must be between 100 and 5000")
         if self.vad_max_utterance_seconds not in range(5, 121):
             raise ValueError("vad_max_utterance_seconds must be between 5 and 120")
+        if not 1 <= self.sentinel_retention_days <= 365:
+            raise ValueError("sentinel_retention_days must be between 1 and 365")
+        if not 5 <= self.sentinel_poll_seconds <= 3600:
+            raise ValueError("sentinel_poll_seconds must be between 5 and 3600")
+        if any(not str(path).strip() for path in self.sentinel_protected_paths):
+            raise ValueError("sentinel_protected_paths entries must not be empty")
 
     @property
     def raw_dirs(self) -> dict[str, Path]:
@@ -193,6 +229,8 @@ def get_settings() -> Settings:
         llm_provider=os.environ.get("BRAIN_LLM_PROVIDER", _DEFAULTS["BRAIN_LLM_PROVIDER"]).lower(),
         ollama_num_gpu=(int(os.environ["BRAIN_OLLAMA_NUM_GPU"])
                         if os.environ.get("BRAIN_OLLAMA_NUM_GPU", "").strip() else None),
+        ollama_num_ctx=(int(os.environ["BRAIN_OLLAMA_NUM_CTX"])
+                        if os.environ.get("BRAIN_OLLAMA_NUM_CTX", "").strip() else 8192),
         embed_backend=os.environ.get("BRAIN_EMBED_BACKEND", _DEFAULTS["BRAIN_EMBED_BACKEND"]).lower(),
         embed_model=os.environ.get("BRAIN_EMBED_MODEL", _DEFAULTS["BRAIN_EMBED_MODEL"]),
         sie_url=os.environ.get("BRAIN_SIE_URL", _DEFAULTS["BRAIN_SIE_URL"]),
@@ -203,6 +241,15 @@ def get_settings() -> Settings:
         top_k=int(os.environ.get("BRAIN_TOP_K", _DEFAULTS["BRAIN_TOP_K"])),
         api_port=int(os.environ.get("BRAIN_API_PORT", _DEFAULTS["BRAIN_API_PORT"])),
         api_host=os.environ.get("BRAIN_API_HOST", _DEFAULTS["BRAIN_API_HOST"]),
+        mcp_public_url=os.environ.get(
+            "BRAIN_MCP_PUBLIC_URL", _DEFAULTS["BRAIN_MCP_PUBLIC_URL"]).strip(),
+        mcp_http_host=os.environ.get(
+            "BRAIN_MCP_HTTP_HOST", _DEFAULTS["BRAIN_MCP_HTTP_HOST"]),
+        mcp_http_port=int(os.environ.get(
+            "BRAIN_MCP_HTTP_PORT", _DEFAULTS["BRAIN_MCP_HTTP_PORT"])),
+        mcp_oauth_store=Path(os.environ.get(
+            "BRAIN_MCP_OAUTH_STORE",
+            str(PROJECT_ROOT / "data" / "secrets" / "mcp_oauth.json"))),
         keep_alive=os.environ.get("BRAIN_KEEP_ALIVE", _DEFAULTS["BRAIN_KEEP_ALIVE"]),
         deep_think_max_tokens=int(os.environ.get("BRAIN_DEEP_THINK_MAX_TOKENS", _DEFAULTS["BRAIN_DEEP_THINK_MAX_TOKENS"])),
         min_score=float(os.environ.get("BRAIN_MIN_SCORE", _DEFAULTS["BRAIN_MIN_SCORE"])),
@@ -214,6 +261,11 @@ def get_settings() -> Settings:
         piper_length_scale=float(os.environ.get("BRAIN_PIPER_LENGTH_SCALE", _DEFAULTS["BRAIN_PIPER_LENGTH_SCALE"])),
         piper_sentence_silence=float(os.environ.get("BRAIN_PIPER_SENTENCE_SILENCE", _DEFAULTS["BRAIN_PIPER_SENTENCE_SILENCE"])),
         piper_timeout_seconds=int(os.environ.get("BRAIN_PIPER_TIMEOUT_SECONDS", _DEFAULTS["BRAIN_PIPER_TIMEOUT_SECONDS"])),
+        voice_warmup=os.environ.get(
+            "BRAIN_VOICE_WARMUP", _DEFAULTS["BRAIN_VOICE_WARMUP"]
+        ).casefold() not in {"off", "0", "false", "no"},
+        tts_cache_entries=int(os.environ.get(
+            "BRAIN_TTS_CACHE_ENTRIES", _DEFAULTS["BRAIN_TTS_CACHE_ENTRIES"])),
         vosk_model=os.environ.get("BRAIN_VOSK_MODEL", _DEFAULTS["BRAIN_VOSK_MODEL"]),
         vosk_language=os.environ.get("BRAIN_VOSK_LANGUAGE", _DEFAULTS["BRAIN_VOSK_LANGUAGE"]).lower(),
         whisper_model=os.environ.get("BRAIN_WHISPER_MODEL", _DEFAULTS["BRAIN_WHISPER_MODEL"]),
@@ -241,4 +293,22 @@ def get_settings() -> Settings:
         brave_search_api_key=os.environ.get("BRAIN_BRAVE_SEARCH_API_KEY", _DEFAULTS["BRAIN_BRAVE_SEARCH_API_KEY"]),
         tavily_api_key=os.environ.get("BRAIN_TAVILY_API_KEY", _DEFAULTS["BRAIN_TAVILY_API_KEY"]),
         whatsapp_default_phone=os.environ.get("BRAIN_WHATSAPP_DEFAULT_PHONE", _DEFAULTS["BRAIN_WHATSAPP_DEFAULT_PHONE"]),
+        sentinel_enabled=os.environ.get(
+            "BRAIN_SENTINEL_ENABLED", _DEFAULTS["BRAIN_SENTINEL_ENABLED"]
+        ).strip().casefold() in {"on", "1", "true", "yes"},
+        sentinel_retention_days=int(os.environ.get(
+            "BRAIN_SENTINEL_RETENTION_DAYS", _DEFAULTS["BRAIN_SENTINEL_RETENTION_DAYS"])),
+        sentinel_poll_seconds=int(os.environ.get(
+            "BRAIN_SENTINEL_POLL_SECONDS", _DEFAULTS["BRAIN_SENTINEL_POLL_SECONDS"])),
+        sentinel_dir=Path(os.environ.get(
+            "BRAIN_SENTINEL_DIR", "").strip() or str(PROJECT_ROOT / "data" / "sentinel")),
+        sentinel_protected_paths=tuple(
+            Path(item.strip()) for item in os.environ.get(
+                "BRAIN_SENTINEL_PROTECTED_PATHS",
+                _DEFAULTS["BRAIN_SENTINEL_PROTECTED_PATHS"]).split(";")
+            if item.strip()),
+        sentinel_firewall_rules=os.environ.get(
+            "BRAIN_SENTINEL_FIREWALL_RULES",
+            _DEFAULTS["BRAIN_SENTINEL_FIREWALL_RULES"]
+        ).strip().casefold() in {"on", "1", "true", "yes"},
     )

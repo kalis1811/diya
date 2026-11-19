@@ -14,3 +14,11 @@ ui-ux-pro-max/
 ui-ux-pro-max.zip
 Thumbs.db
 .DS_Store
+
+# Run data and generated artifacts stay local: reports embed private answers.
+evals/reports/
+.pytest-*/
+.audit-requirements.txt
+diya_docx_test.docx
+diya_pipeline_linkedin.*
+sie-main/

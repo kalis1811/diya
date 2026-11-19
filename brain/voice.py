@@ -33,8 +33,24 @@ def resolve_tts(settings):
     if settings.tts_engine.casefold() != "auto":
         return None, f"unsupported BRAIN_TTS_ENGINE value: {settings.tts_engine}"
     try:
+        from brain.config import PROJECT_ROOT
         from brain.piper import PiperEngine
-        return PiperEngine.discover(settings), "ready"
+        from brain.tts_cache import CachedSpeech
+
+        engine = PiperEngine.discover(settings)
+        if settings.tts_cache_entries > 0:
+            engine = CachedSpeech(
+                engine,
+                PROJECT_ROOT / "storage" / "tts_cache",
+                max_entries=settings.tts_cache_entries,
+                signature="|".join([
+                    settings.piper_voice,
+                    settings.piper_tamil_voice,
+                    str(settings.piper_length_scale),
+                    str(settings.piper_sentence_silence),
+                ]),
+            )
+        return engine, "ready"
     except PiperError as exc:
         return None, str(exc)
 

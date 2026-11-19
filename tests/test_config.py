@@ -18,6 +18,7 @@ def test_defaults_match_spec():
     assert s.keep_alive == "30m"
     assert s.deep_think_max_tokens == 3072
     assert s.min_score == 0.25
+    assert s.ollama_num_ctx == 8192
 
 
 def test_voice_defaults_match_spec():
@@ -72,6 +73,13 @@ def test_voice_env_override(monkeypatch):
     assert s.vad_min_speech_ms == 500
     assert s.vad_max_utterance_seconds == 45
     get_settings.cache_clear()  # don't leak into other tests
+
+
+def test_ollama_num_ctx_env_override(monkeypatch):
+    monkeypatch.setenv("BRAIN_OLLAMA_NUM_CTX", "16384")
+    get_settings.cache_clear()
+    assert get_settings().ollama_num_ctx == 16384
+    get_settings.cache_clear()
 
 
 def test_autonomy_level_defaults_to_observe(monkeypatch):

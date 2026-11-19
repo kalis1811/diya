@@ -109,6 +109,21 @@ class PiperEngine:
                 raise PiperError("piper produced an empty or invalid WAV file")
             if len(pcm) != expected_bytes:
                 raise PiperError("piper produced a truncated WAV file")
+            if not any(pcm):
+                # An all-zero clip means the voice could not speak the text
+                # (usually garbled bytes or an unsupported language); returning
+                # it as "success" would play silence to the owner.
+                raise PiperError(
+                    "piper produced silent audio for the requested text; the "
+                    "configured voice may not support this language")
             return audio
         finally:
             out_path.unlink(missing_ok=True)
+
+    def warm_up(self) -> None:
+        """Prime the Piper binary and voice file in the OS file cache.
+
+        Piper loads its voice per process, so this does not keep state in
+        memory; it removes cold disk reads from the first demo segment.
+        """
+        self.synthesize("Diya is ready.")

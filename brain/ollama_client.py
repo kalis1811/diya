@@ -1,6 +1,7 @@
 import json
 from collections.abc import Iterator
 import time
+from dataclasses import replace
 from threading import Lock
 
 import httpx
@@ -19,18 +20,31 @@ class OllamaDown(OllamaError, LLMUnavailable):
 class OllamaClient:
     def __init__(self, base_url: str, model: str, timeout: float = 300.0,
                  transport: httpx.BaseTransport | None = None,
-                 num_gpu: int | None = None, retries: int = 2,
-                 sleeper=time.sleep):
+                 num_gpu: int | None = None, num_ctx: int | None = None,
+                 retries: int = 2, sleeper=time.sleep):
         self._base = base_url.rstrip("/")
         self.model = model
         self._timeout = timeout
         self._transport = transport
         self._num_gpu = num_gpu
+        self._num_ctx = num_ctx
         self._retries = max(0, retries)
         self._sleep = sleeper
         self._capability_cache: ModelCapabilities | None = None
         self._capability_cache_at = 0.0
         self._capability_lock = Lock()
+        self._thinking_unsupported = False
+
+    @staticmethod
+    def _unsupported_thinking(response: httpx.Response) -> bool:
+        return (response.status_code == 400
+                and "does not support thinking" in response.text.casefold())
+
+    def _mark_thinking_unsupported(self) -> None:
+        self._thinking_unsupported = True
+        with self._capability_lock:
+            if self._capability_cache is not None:
+                self._capability_cache = replace(self._capability_cache, thinking=False)
 
     def _client(self, timeout: float) -> httpx.Client:
         return httpx.Client(timeout=timeout, transport=self._transport)
@@ -68,6 +82,8 @@ class OllamaClient:
                     thinking=thinking,
                     advertised=advertised,
                 )
+                if self._thinking_unsupported:
+                    capabilities = replace(capabilities, thinking=False)
             except (httpx.HTTPError, ValueError, OllamaError) as exc:
                 capabilities = ModelCapabilities(
                     provider="ollama", model=self.model, streaming=True,
@@ -95,6 +111,8 @@ class OllamaClient:
             options["num_predict"] = max_tokens
         if self._num_gpu is not None:
             options["num_gpu"] = self._num_gpu
+        if self._num_ctx is not None:
+            options["num_ctx"] = self._num_ctx
         if options:
             payload["options"] = options
         if tools:
@@ -117,6 +135,13 @@ class OllamaClient:
             try:
                 with self._client(self._timeout) as c:
                     r = c.post(f"{self._base}/api/chat", json=payload)
+                    if think and self._unsupported_thinking(r):
+                        self._mark_thinking_unsupported()
+                        think = False
+                        payload = self._payload(
+                            messages, think=False, max_tokens=max_tokens,
+                            keep_alive=keep_alive, stream=False, tools=tools, format=format)
+                        r = c.post(f"{self._base}/api/chat", json=payload)
             except httpx.HTTPError as e:
                 if attempt < self._retries:
                     self._sleep(0.2 * (2 ** attempt))
@@ -159,27 +184,39 @@ class OllamaClient:
                                 keep_alive=keep_alive, stream=True, tools=tools, format=format)
         answer_parts = []
         for attempt in range(self._retries + 1):
+            fallback_to_non_thinking = False
             try:
                 with self._client(self._timeout) as c:
                     with c.stream("POST", f"{self._base}/api/chat", json=payload) as r:
                         if self._transient(r.status_code) and attempt < self._retries:
                             self._sleep(0.2 * (2 ** attempt))
                             continue
-                        if r.status_code != 200:
+                        if think and r.status_code == 400:
+                            r.read()
+                        if think and self._unsupported_thinking(r):
+                            self._mark_thinking_unsupported()
+                            fallback_to_non_thinking = True
+                        elif r.status_code != 200:
                             raise OllamaError(f"Ollama returned {r.status_code}")
-                        for line in r.iter_lines():
-                            if not line:
-                                continue
-                            try:
-                                d = json.loads(line)
-                            except ValueError as e:
-                                raise OllamaError(f"malformed line from Ollama stream: {line[:80]!r}") from e
-                            delta = d.get("message", {}).get("content", "")
-                            if delta:
-                                answer_parts.append(delta)
-                                yield delta
-                            if d.get("done"):
-                                break
+                        if not fallback_to_non_thinking:
+                            for line in r.iter_lines():
+                                if not line:
+                                    continue
+                                try:
+                                    d = json.loads(line)
+                                except ValueError as e:
+                                    raise OllamaError(f"malformed line from Ollama stream: {line[:80]!r}") from e
+                                delta = d.get("message", {}).get("content", "")
+                                if delta:
+                                    answer_parts.append(delta)
+                                    yield delta
+                                if d.get("done"):
+                                    break
+                if fallback_to_non_thinking:
+                    yield from self.chat_stream(
+                        messages, think=False, max_tokens=max_tokens,
+                        keep_alive=keep_alive, tools=tools, format=format)
+                    return
                 break
             except httpx.HTTPError as e:
                 if not answer_parts and attempt < self._retries:

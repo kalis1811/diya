@@ -5,7 +5,10 @@ from __future__ import annotations
 import subprocess
 import sys
 import time
+import ipaddress
 from datetime import datetime
+
+from brain.config import get_settings
 
 
 def log(message: str) -> None:
@@ -14,6 +17,13 @@ def log(message: str) -> None:
 
 
 def main() -> int:
+    try:
+        loopback_only = ipaddress.ip_address(get_settings().api_host).is_loopback
+    except ValueError:
+        loopback_only = False
+    if not loopback_only:
+        log("Refusing to start: BRAIN_API_HOST must be a loopback address for HTTP Basic Auth.")
+        return 1
     delay = 2
     while True:
         started = time.monotonic()

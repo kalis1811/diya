@@ -4,6 +4,7 @@ from pathlib import Path
 import base64
 import re
 import tempfile
+import zipfile
 
 import pymupdf as fitz
 from docx import Document as WordDocument
@@ -18,6 +19,9 @@ from brain.ollama_client import OllamaClient, OllamaDown, OllamaError
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_PDF_PAGES = 500
+MAX_DOCX_ENTRIES = 2000
+MAX_DOCX_MEMBER_BYTES = 50 * 1024 * 1024
+MAX_DOCX_EXPANDED_BYTES = 100 * 1024 * 1024
 SUMMARY_CHARS = 6000
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 
@@ -42,6 +46,20 @@ def _docx_table_text(table: Table) -> str:
 
 def _extract_docx(path: Path) -> str:
     """Extract DOCX paragraphs and tables using the declared python-docx dependency."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            entries = archive.infolist()
+            if len(entries) > MAX_DOCX_ENTRIES:
+                raise ValueError("DOCX contains too many archive entries.")
+            expanded = 0
+            for entry in entries:
+                if entry.file_size > MAX_DOCX_MEMBER_BYTES:
+                    raise ValueError("DOCX contains an oversized archive member.")
+                expanded += entry.file_size
+                if expanded > MAX_DOCX_EXPANDED_BYTES:
+                    raise ValueError("DOCX expands beyond the 100 MB processing limit.")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("The DOCX file is not a valid Office document.") from exc
     document = WordDocument(path)
     blocks = []
     for block in _docx_blocks(document):

@@ -2,7 +2,7 @@
 name = "brain"
 version = "0.1.0"
 description = "Personal AI brain - local RAG over your own material"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
     "beautifulsoup4>=4.15.0",
     "fastapi>=0.144.0",
@@ -18,17 +18,19 @@ dependencies = [
     "pymupdf>=1.28.2",
     "python-multipart>=0.0.20",
     "python-docx>=1.2.0",
+    "soupsieve>=4.0.0",
     "qdrant-client>=1.19.1",
     "rank-bm25>=0.2.2",
     "rapidocr-onnxruntime>=1.4.4",
     "uvicorn>=0.54.0",
     "vosk>=0.3.45",
     "pymongo>=4.13.0",
+    "psutil>=7.0.0",
     "docx2txt>=0.9",
 ]
 
 [project.optional-dependencies]
-whisper = ["faster-whisper>=1.2,<2"]
+whisper = ["faster-whisper>=1.2,<2", "av>=11,<19"]
 voice-assets = ["huggingface-hub>=0.25,<2"]
 
 [build-system]
@@ -42,4 +44,4 @@ packages = ["brain"]
 testpaths = ["tests"]
 
 [dependency-groups]
-dev = ["httpx2>=1.0.0", "pytest>=8.0"]
+dev = ["httpx2>=1.0.0", "pytest>=8.0", "websockets>=15.0"]

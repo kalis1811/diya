@@ -1,10 +1,12 @@
 import json
+from datetime import date, timedelta
 
 import httpx
 
 from brain.research import (
     BraveSearchProvider, GoogleNewsRSSSearchProvider, ResearchSource, SearchHit, WebResearch,
-    TavilySearchProvider, WikipediaSearchProvider, _source_quality,
+    TavilySearchProvider, WikipediaSearchProvider, _ai_update_lookback_days,
+    _source_quality,
 )
 
 
@@ -68,8 +70,53 @@ def test_summary_prompt_keeps_supported_partial_recommendations():
     assert "Do not reject the whole request" in prompt
     assert "Prefer official store or publisher pages" in prompt
     assert len(llm.messages[1]["content"]) <= WebResearch.SUMMARY_EVIDENCE_BUDGET_CHARS + 1000
-    assert llm.kwargs["max_tokens"] == 500
+    assert llm.kwargs["max_tokens"] == 900
     assert result["summary"] == "A sourced partial recommendation."
+    assert result["citations"][0]["url"] == source.url
+
+
+def test_ai_update_lookback_honors_requested_time_window():
+    assert _ai_update_lookback_days(
+        "Find recent updates to AI coding assistants from the last 30 days") == 30
+    assert _ai_update_lookback_days("AI coding tool updates from the past 2 weeks") == 14
+    assert _ai_update_lookback_days("Find recent AI coding assistant updates") == 365
+
+
+def test_ai_update_summary_excludes_official_pages_outside_requested_window():
+    class ShouldNotSummarize:
+        def chat(self, *_args, **_kwargs):
+            raise AssertionError("a 40-day-old page must be filtered from a 30-day request")
+
+    published = (date.today() - timedelta(days=40)).isoformat()
+    source = ResearchSource(
+        "CodeRabbit release notes", "https://docs.coderabbit.ai/changelog",
+        "docs.coderabbit.ai", 1,
+        f"CodeRabbit release notes. Published {published}. New coding feature. " * 10,
+        0.9, "primary-or-institutional")
+
+    result = WebResearch(FakeSearch()).summarize(
+        "Find recent updates to AI coding assistants from the last 30 days",
+        [source], ShouldNotSummarize())
+
+    assert result["citations"] == []
+    assert "requested last 30 days" in result["summary"]
+
+
+def test_summary_recovers_complete_numbered_points_from_truncated_json():
+    class TruncatedLLM:
+        def chat(self, *_args, **_kwargs):
+            from brain.llm import ChatResult
+            lines = [f"{index}. Supported fact {index} [1]." for index in range(1, 11)]
+            raw = '{"summary":' + json.dumps("\n".join(lines))[:-1]
+            return ChatResult(raw, "", 1, 1)
+
+    source = ResearchSource("Official source", "https://example.gov/release",
+                            "example.gov", 1, "Supported facts from the official page.", 0.9)
+    result = WebResearch(FakeSearch()).summarize(
+        "Summarize these facts", [source], TruncatedLLM())
+
+    assert len([line for line in result["summary"].splitlines()
+                if line[:1].isdigit()]) == 10
     assert result["citations"][0]["url"] == source.url
 
 

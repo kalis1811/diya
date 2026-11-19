@@ -4,42 +4,104 @@ import 'diya_tokens.dart';
 
 /// Builds the full ThemeData for one brightness from the Diya tokens.
 ThemeData buildDiyaTheme(Brightness brightness) {
-  final c =
-      brightness == Brightness.dark ? DiyaColors.dark : DiyaColors.light;
+  final c = brightness == Brightness.dark ? DiyaColors.dark : DiyaColors.light;
 
   final textTheme = TextTheme(
+    displayLarge: TextStyle(
+      color: c.text,
+      fontSize: 48,
+      height: 56 / 48,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -1.4,
+    ),
+    displayMedium: TextStyle(
+      color: c.text,
+      fontSize: 40,
+      height: 48 / 40,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -1,
+    ),
     displaySmall: TextStyle(
       color: c.text,
-      fontSize: 38,
-      height: 1.12,
-      fontWeight: FontWeight.w700,
-      letterSpacing: -1.1,
+      fontSize: 32,
+      height: 40 / 32,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -.64,
     ),
     headlineMedium: TextStyle(
       color: c.text,
-      fontSize: 25,
-      height: 1.25,
-      fontWeight: FontWeight.w700,
-      letterSpacing: -0.4,
+      fontSize: 32,
+      height: 40 / 32,
+      fontWeight: FontWeight.w600,
+      letterSpacing: -.64,
+    ),
+    headlineSmall: TextStyle(
+      color: c.text,
+      fontSize: 24,
+      height: 32 / 24,
+      fontWeight: FontWeight.w500,
+      letterSpacing: -.24,
+    ),
+    titleLarge: TextStyle(
+      color: c.text,
+      fontSize: 20,
+      height: 28 / 20,
+      fontWeight: FontWeight.w600,
     ),
     titleMedium: TextStyle(
       color: c.text,
-      fontSize: 16,
-      height: 1.3,
+      fontSize: 18,
+      height: 26 / 18,
       fontWeight: FontWeight.w600,
     ),
-    bodyMedium: TextStyle(color: c.text, fontSize: 15, height: 1.65),
-    bodySmall: TextStyle(color: c.muted, fontSize: 14, height: 1.5),
+    titleSmall: TextStyle(
+      color: c.text,
+      fontSize: 16,
+      height: 24 / 16,
+      fontWeight: FontWeight.w600,
+    ),
+    bodyLarge: TextStyle(
+      color: c.text,
+      fontSize: 16,
+      height: 28 / 16,
+      fontWeight: FontWeight.w400,
+      letterSpacing: .16,
+    ),
+    bodyMedium: TextStyle(
+      color: c.text,
+      fontSize: 14,
+      height: 22 / 14,
+      fontWeight: FontWeight.w400,
+      letterSpacing: .14,
+    ),
+    bodySmall: TextStyle(
+      color: c.muted,
+      fontSize: 12,
+      height: 18 / 12,
+      fontWeight: FontWeight.w400,
+      letterSpacing: .24,
+    ),
     labelLarge: TextStyle(
       color: c.text,
       fontSize: 14,
+      height: 18 / 14,
       fontWeight: FontWeight.w600,
+      letterSpacing: .2,
+    ),
+    labelMedium: TextStyle(
+      color: c.muted,
+      fontSize: 13,
+      height: 16 / 13,
+      fontWeight: FontWeight.w500,
+      letterSpacing: .26,
     ),
     labelSmall: TextStyle(
+      fontFamily: DiyaType.mono,
       color: c.faint,
-      fontSize: 12,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 1.1,
+      fontSize: 11,
+      height: 14 / 11,
+      fontWeight: FontWeight.w500,
+      letterSpacing: .66,
     ),
   );
 
@@ -50,18 +112,23 @@ ThemeData buildDiyaTheme(Brightness brightness) {
 
   return ThemeData(
     useMaterial3: true,
-    fontFamily: 'Segoe UI',
-    fontFamilyFallback: const ['Noto Sans', 'Arial'],
+    fontFamily: DiyaType.sans,
+    fontFamilyFallback: const ['Segoe UI', 'Noto Sans', 'Arial'],
     brightness: brightness,
     scaffoldBackgroundColor: c.canvas,
+    splashFactory: InkSparkle.splashFactory,
     colorScheme: ColorScheme(
       brightness: brightness,
-      primary: c.teal,
-      onPrimary: brightness == Brightness.dark
-          ? const Color(0xFF10130F)
+      primary: c.accent,
+      onPrimary: c.onAccent,
+      primaryContainer: c.accentSoft,
+      onPrimaryContainer: c.accent,
+      secondary: c.teal,
+      onSecondary: brightness == Brightness.dark
+          ? const Color(0xFF0E1F17)
           : Colors.white,
-      secondary: c.accent,
-      onSecondary: c.onAccent,
+      tertiary: c.accentBright,
+      onTertiary: c.onGold,
       onSurfaceVariant: c.muted,
       surface: c.surface,
       onSurface: c.text,
@@ -69,18 +136,18 @@ ThemeData buildDiyaTheme(Brightness brightness) {
       surfaceBright: c.surfaceHigh,
       surfaceContainerLowest: c.canvas,
       surfaceContainerLow: c.surface,
-      surfaceContainer: c.surface,
+      surfaceContainer: c.surfaceHigh,
       surfaceContainerHigh: c.surfaceHigh,
-      surfaceContainerHighest: c.surfaceHigh,
+      surfaceContainerHighest: c.surfaceHighest,
       outline: c.border,
-      outlineVariant: c.border,
+      outlineVariant: c.hairline,
       error: c.danger,
       onError: brightness == Brightness.dark
           ? const Color(0xFF2A120C)
           : Colors.white,
     ),
     textTheme: textTheme,
-    dividerTheme: DividerThemeData(color: c.border, thickness: 1, space: 1),
+    dividerTheme: DividerThemeData(color: c.hairline, thickness: 1, space: 1),
     appBarTheme: AppBarTheme(
       backgroundColor: c.surface,
       foregroundColor: c.text,
@@ -90,10 +157,9 @@ ThemeData buildDiyaTheme(Brightness brightness) {
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        foregroundColor: c.teal,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
-        ),
+        foregroundColor: c.accent,
+        textStyle: textTheme.labelLarge,
+        shape: const StadiumBorder(),
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -107,16 +173,25 @@ ThemeData buildDiyaTheme(Brightness brightness) {
       border: border,
       enabledBorder: border,
       focusedBorder: border.copyWith(
-        borderSide: BorderSide(color: c.teal, width: 1.5),
+        borderSide: BorderSide(color: c.accent, width: 1.4),
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         // A full-width minimum breaks buttons placed beside text in a Row.
         minimumSize: const Size(64, 46),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
-        ),
+        backgroundColor: c.accent,
+        foregroundColor: c.onAccent,
+        shape: const StadiumBorder(),
+        textStyle: textTheme.labelLarge,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(64, 46),
+        foregroundColor: c.text,
+        side: BorderSide(color: c.hairlineStrong),
+        shape: const StadiumBorder(),
         textStyle: textTheme.labelLarge,
       ),
     ),
@@ -131,12 +206,12 @@ ThemeData buildDiyaTheme(Brightness brightness) {
       ),
     ),
     progressIndicatorTheme: ProgressIndicatorThemeData(
-      color: c.teal,
+      color: c.accent,
       linearTrackColor: c.surfaceHigh,
       circularTrackColor: c.surfaceHigh,
     ),
     snackBarTheme: SnackBarThemeData(
-      backgroundColor: c.surfaceHigh,
+      backgroundColor: c.surfaceHighest,
       contentTextStyle: textTheme.bodyMedium,
       behavior: SnackBarBehavior.floating,
       shape: RoundedRectangleBorder(
@@ -145,14 +220,15 @@ ThemeData buildDiyaTheme(Brightness brightness) {
     ),
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
-        color: c.surfaceHigh,
+        color: c.surfaceHighest,
         borderRadius: BorderRadius.circular(DiyaSpacing.rSm),
-        border: Border.all(color: c.border),
+        border: Border.all(color: c.hairline),
       ),
       textStyle: textTheme.bodySmall,
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: c.surfaceHigh,
+      surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(DiyaSpacing.rMd),
       ),
@@ -161,7 +237,9 @@ ThemeData buildDiyaTheme(Brightness brightness) {
       backgroundColor: c.surface,
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(DiyaSpacing.rLg),
+        ),
       ),
     ),
   );

@@ -10,7 +10,8 @@ from brain.piper import PiperEngine
 from brain.voice import PiperError
 
 
-def wav_bytes(rate=22050, channels=1, sampwidth=2, frames=b"\x00\x00" * 100) -> bytes:
+def wav_bytes(rate=22050, channels=1, sampwidth=2,
+              frames=b"\x10\x00" * 100) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(channels)
@@ -191,3 +192,18 @@ def test_synthesize_timeout_is_reported_and_removes_temporary_file(tmp_path):
         eng.synthesize("Hello there.")
     assert len(paths) == 1
     assert not paths[0].exists()
+
+
+def test_synthesize_all_silent_audio_is_a_loud_failure(tmp_path):
+    """A 200-with-silence WAV is a broken voice, not a quiet sentence."""
+
+    def silent_runner(cmd, _stdin):
+        Path(cmd[cmd.index("-f") + 1]).write_bytes(
+            wav_bytes(frames=b"\x00\x00" * 100))
+        return 0, b""
+
+    eng = PiperEngine(tmp_path / "piper.exe",
+                      make_voice_dir(tmp_path) / "en_US-amy-medium.onnx",
+                      runner=silent_runner)
+    with pytest.raises(PiperError, match="silent audio"):
+        eng.synthesize("வணக்கம்")

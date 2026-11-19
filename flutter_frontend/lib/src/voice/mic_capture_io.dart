@@ -50,3 +50,43 @@ Future<MicRecording?> startMicRecording() async {
   );
   return _IoMicRecording(recorder);
 }
+
+class _IoMicStream implements MicStream {
+  _IoMicStream(this._recorder, this.frames);
+
+  final AudioRecorder _recorder;
+
+  @override
+  final Stream<Uint8List> frames;
+
+  @override
+  Future<void> stop() async {
+    try {
+      await _recorder.stop();
+    } finally {
+      await _recorder.dispose();
+    }
+  }
+}
+
+/// Opens a continuous 16 kHz mono PCM16 stream for the live voice session.
+Future<MicStream?> startMicStream() async {
+  final recorder = AudioRecorder();
+  try {
+    if (!await recorder.hasPermission()) {
+      await recorder.dispose();
+      return null;
+    }
+    final frames = await recorder.startStream(
+      const RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: 16000,
+        numChannels: 1,
+      ),
+    );
+    return _IoMicStream(recorder, frames);
+  } catch (_) {
+    await recorder.dispose();
+    return null;
+  }
+}

@@ -67,19 +67,22 @@ def archive_research_sources(settings, sources) -> tuple[int, int]:
         new_bytes = 0
         new_files = 0
         for source in sources:
-            if source.quality_tier in {"search-result-snippet", "aggregator-metadata"}:
+            quality_tier = getattr(source, "quality_tier", "general")
+            source_text = getattr(source, "text", "")
+            source_url = getattr(source, "url", "")
+            if quality_tier in {"search-result-snippet", "aggregator-metadata"}:
                 continue
-            body = " ".join(source.text.split())
-            if len(body) < 100 or not source.url.startswith("https://"):
+            body = " ".join(source_text.split())
+            if len(body) < 100 or not source_url.startswith("https://"):
                 continue
             digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
             target = folder / f"{digest}.md"
             if target.exists():
                 continue
-            title = " ".join(source.title.split())[:500] or "Web research source"
-            domain = urlparse(source.url).hostname or "unknown"
-            document = (f"# {title}\n\nSource: {source.url}\nDomain: {domain}\n"
-                        f"Source tier: {source.quality_tier}{_ARCHIVE_MARKER}{body}\n")
+            title = " ".join(getattr(source, "title", "").split())[:500] or "Web research source"
+            domain = urlparse(source_url).hostname or "unknown"
+            document = (f"# {title}\n\nSource: {source_url}\nDomain: {domain}\n"
+                        f"Source tier: {quality_tier}{_ARCHIVE_MARKER}{body}\n")
             temp = target.with_suffix(".tmp")
             temp.write_text(document, encoding="utf-8")
             temp.replace(target)
@@ -89,6 +92,51 @@ def archive_research_sources(settings, sources) -> tuple[int, int]:
         file_count += new_files
         state["archived_unique_text_bytes"] = archived_bytes
         state["archive_file_count"] = file_count
+        _save_state(settings, state)
+        return new_bytes, archived_bytes
+
+
+def archive_research_note(settings, query: str, summary: str,
+                          citations: list[dict]) -> tuple[int, int]:
+    """Archive only the concise answer Diya used, with links to its cited sources."""
+    summary = " ".join(summary.split())
+    if not summary:
+        return 0, learning_status(settings)["indexed_unique_text_bytes"]
+    source_lines = []
+    for item in citations:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url", ""))
+        title = " ".join(str(item.get("title", "Web source")).split())[:300]
+        if url.startswith("https://"):
+            source_lines.append(f"- [{title}]({url})")
+    if not source_lines:
+        return 0, learning_status(settings)["indexed_unique_text_bytes"]
+    body = (
+        f"Question: {' '.join(query.split())[:1000]}\n\n"
+        f"Research summary: {summary[:12000]}\n\n"
+        "Cited sources:\n" + "\n".join(source_lines[:10])
+    )
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    folder = _archive_dir(settings)
+    folder.mkdir(parents=True, exist_ok=True)
+    with _STATE_LOCK:
+        state = _load_state(settings)
+        archived_bytes, file_count = _archive_stats(folder, state)
+        target = folder / f"{digest}.md"
+        if target.exists():
+            return 0, archived_bytes
+        document = (
+            f"# Web research note: {' '.join(query.split())[:300]}\n"
+            f"Source tier: cited research summary{_ARCHIVE_MARKER}{body}\n"
+        )
+        temp = target.with_suffix(".tmp")
+        temp.write_text(document, encoding="utf-8")
+        temp.replace(target)
+        new_bytes = len(body.encode("utf-8"))
+        archived_bytes += new_bytes
+        state["archived_unique_text_bytes"] = archived_bytes
+        state["archive_file_count"] = file_count + 1
         _save_state(settings, state)
         return new_bytes, archived_bytes
 

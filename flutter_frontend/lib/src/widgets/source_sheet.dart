@@ -17,17 +17,25 @@ class SourceChips extends StatelessWidget {
       children: sources.map((source) {
         final label = source['file']?.toString() ?? 'Source';
         return ActionChip(
-          avatar: Icon(Icons.link_rounded, color: c.teal, size: 13),
+          avatar: Icon(Icons.description_outlined, color: c.teal, size: 13),
           label: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 220),
             child: Text(
               label,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: c.muted, fontSize: 10.5),
+              style: TextStyle(
+                fontFamily: DiyaType.mono,
+                color: c.muted,
+                fontSize: 10.5,
+                letterSpacing: .3,
+              ),
             ),
           ),
-          backgroundColor: c.surface,
-          side: BorderSide(color: c.border),
+          backgroundColor: c.surfaceHigh,
+          side: BorderSide(color: c.hairline),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          visualDensity: VisualDensity.compact,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(999),
           ),

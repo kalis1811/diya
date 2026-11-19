@@ -139,7 +139,7 @@ def _validate_object(value: Any, schema: dict[str, Any], label: str) -> None:
 
 def build_app_tool_registry(*, browser_handler, gmail, news_handler,
                             research_handler=None, memory_handler=None,
-                            knowledge_handler=None) -> ToolRegistry:
+                            knowledge_handler=None, sentinel=None) -> ToolRegistry:
     """Register only existing app integrations; no generic network or shell tool."""
     registry = ToolRegistry()
     registry.register(ToolDefinition(
@@ -231,4 +231,7 @@ def build_app_tool_registry(*, browser_handler, gmail, news_handler,
         {"type": "object", "properties": {}, "additionalProperties": False},
         ToolPermission.READ_ONLY, lambda _args: inspect_project_chat_flow(),
         10, {"type": "object"}))
+    if sentinel is not None:
+        from brain.sentinel.tools import register_sentinel_tools
+        register_sentinel_tools(registry, sentinel)
     return registry

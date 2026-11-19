@@ -171,7 +171,8 @@ def test_structured_recommendation_streams_one_clean_answer(tmp_path):
 
     events = list(eng.query_stream("What is the best mobile game?"))
 
-    assert events[0]["text"].startswith("My pick: Monument Valley.")
+    assert next(event for event in events if event["type"] == "delta")["text"].startswith(
+        "My pick: Monument Valley.")
     assert events[-1]["type"] == "final"
     assert len(client.calls) == 1
 
@@ -286,10 +287,137 @@ def test_bm25_hit_counts_as_strong_evidence(tmp_path):
     assert "invoice.txt" in sys_msg
 
 
+def test_bm25_ignores_question_wrapper_words(tmp_path):
+    # Wrapper phrasing ("notes", "file", "say") exists in many saved sources and
+    # must not make an absent-topic question look grounded.
+    from brain import persona
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.99)
+    nodes = [FakeNode("p1", "unrelated filler text here", 0.10, {"file_name": "a.md"})]
+    corpus = {"p2": ("release notes for the docs file",
+                     {"file_name": "notes.md", "category": "docs"})}
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s, corpus=corpus)
+    res = eng.query("What does my notes file say about Iceland?")
+    assert res.answer == persona.REFUSAL
+    assert client.calls == []
+
+
+def test_plural_document_reference_abstains_when_topic_is_absent(tmp_path):
+    # "my documents" (plural) must ground like "my notes file"; otherwise the
+    # model answers a saved-knowledge question from general knowledge.
+    from brain import persona
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.99)
+    nodes = [FakeNode("p1", "unrelated filler text here", 0.10, {"file_name": "a.md"})]
+    corpus = {"p2": ("release notes for the docs file",
+                     {"file_name": "notes.md", "category": "docs"})}
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s, corpus=corpus)
+    res = eng.query("What do my documents say about quantum entanglement?")
+    assert res.answer == persona.REFUSAL
+    assert client.calls == []
+
+
+def test_bm25_search_excludes_unwanted_categories():
+    # Live corpora can fill the BM25 window with web captures that repeat the
+    # query words; owned-document questions must be able to skip them entirely.
+    from brain.engine import _BM25
+    corpus = {"w1": ("phishing security notes", {"category": "web"}),
+              "d1": ("phishing awareness", {"category": "docs"})}
+    hits = _BM25(corpus).search("Summarize my security notes about phishing.",
+                                1, exclude_categories={"web"})
+    assert [pid for pid, _ in hits] == ["d1"]
+
+
+def test_possessive_document_reference_scopes_to_matching_file(tmp_path):
+    # "my getting started guide" must resolve to getting_started.md even when
+    # chat transcripts crowd it out of the dense and BM25 candidate lists.
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.9)
+    noise = [FakeNode(f"n{i}", "chat about getting started guide contents", 0.95,
+                      {"file_name": "chat.txt"}) for i in range(3)]
+    corpus = {"g1": ("# Brain getting-started notes\nSetup and safety steps.",
+                     {"file_name": "getting_started.md"})}
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(noise), client, s, corpus=corpus)
+    res = eng.query("What is covered in my getting started guide?")
+    assert [src.file for src in res.sources] == ["getting_started.md"]
+    assert client.calls
+    assert "getting_started.md" in client.calls[0]["messages"][0]["content"]
+
+
+def test_possessive_resume_reference_matches_single_distinctive_name_token(tmp_path):
+    # "my resume" has one distinct filename token; it is distinctive because no
+    # other indexed file shares it, so it should still resolve the source.
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.9)
+    nodes = [FakeNode("n1", "Resume writing tips from a chat", 0.95,
+                      {"file_name": "chat.txt"})]
+    corpus = {"r1": ("Jordan Rivera\nSkills: Python, FastAPI, retrieval.",
+                     {"file_name": "Jordan_Rivera_Resume.pdf"})}
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s, corpus=corpus)
+    res = eng.query("What skills are listed on my resume?")
+    assert [src.file for src in res.sources] == ["Jordan_Rivera_Resume.pdf"]
+    assert client.calls
+
+
+def test_possessive_reference_requires_two_matching_name_tokens(tmp_path):
+    # "my voice design document" shares voice+design with the voice document;
+    # a single shared token must not scope the search.
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.9)
+    corpus = {
+        "v1": ("Voice pipeline latency notes.", {"file_name": "2026-10-18-kalis-voice-design.md"}),
+        "b1": ("Personal assistant brain notes.", {"file_name": "2026-10-18-personal-ai-brain-design.md"}),
+    }
+    nodes = [FakeNode("n1", "Unrelated chat about latency.", 0.95, {"file_name": "chat.txt"})]
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s, corpus=corpus)
+    res = eng.query("What does my voice design document say about latency?")
+    assert [src.file for src in res.sources] == ["2026-10-18-kalis-voice-design.md"]
+    assert client.calls
+
+
+def test_possessive_note_reference_matches_hyphenated_file_name(tmp_path):
+    s = Settings(raw_dir=tmp_path, index_path=tmp_path / "idx", min_score=0.9)
+    nodes = [FakeNode("n1", "chat about phishing awareness", 0.95,
+                      {"file_name": "chat.txt"})]
+    corpus = {"c1": ("Phishing emails impersonate known senders.",
+                     {"file_name": "cybersecurity-learning.md"})}
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s, corpus=corpus)
+    res = eng.query("What does my cybersecurity learning note say about phishing?")
+    assert [src.file for src in res.sources] == ["cybersecurity-learning.md"]
+    assert client.calls
+
+
+def test_two_letter_name_token_does_not_scope_retrieval(tmp_path):
+    # "ai" is too short and generic to identify a document on its own.
+    s = make_settings(tmp_path)
+    corpus = {"b1": ("brain design notes",
+                     {"file_name": "2026-10-18-personal-ai-brain-design.md"})}
+    eng = BrainEngine(FakeIndex([]), FakeClient(), s, corpus=corpus)
+    assert eng._mentioned_sources("What does my AI assistant help with?") == set()
+
+
+def test_ambiguous_name_token_does_not_scope_retrieval(tmp_path):
+    # "design" appears in two indexed filenames, so it is not distinctive on
+    # its own; a generic design question keeps normal hybrid retrieval.
+    s = make_settings(tmp_path)
+    corpus = {
+        "a1": ("alpha design notes", {"file_name": "alpha-design.md"}),
+        "b1": ("beta design notes", {"file_name": "beta-design.md"}),
+    }
+    nodes = [FakeNode("a1", "alpha design notes", 0.80, {"file_name": "alpha-design.md"}),
+             FakeNode("b1", "beta design notes", 0.78, {"file_name": "beta-design.md"})]
+    eng = BrainEngine(FakeIndex(nodes), FakeClient(), s, corpus=corpus)
+    res = eng.query("What do my notes say about design?")
+    assert {src.file for src in res.sources} == {"alpha-design.md", "beta-design.md"}
+
+
 def test_query_stream(tmp_path):
     eng = make_engine(make_settings(tmp_path))
     events = list(eng.query_stream("According to my notes, when is the launch?"))
-    assert events[0]["type"] == "delta"
+    assert any(event == {"type": "status", "text": "Checking your saved knowledge"}
+               for event in events)
+    assert next(event for event in events if event["type"] == "delta")["type"] == "delta"
     assert events[-1]["type"] == "final"
     assert events[-1]["sources"][0]["file"] == "meeting.md"
     assert events[-1]["timing"]["time_to_first_token_ms"] >= 0
@@ -320,7 +448,7 @@ def test_query_stream_short_circuits_without_generation(tmp_path):
     nodes = [FakeNode("p1", "irrelevant", 0.10, {"file_name": "a.md"})]
     eng = BrainEngine(FakeIndex(nodes), client, s)
     events = list(eng.query_stream("What is in my notes?"))
-    assert events[0] == {"type": "delta", "text": "I don't know - that's not in your documents."}
+    assert events[-2] == {"type": "delta", "text": "I don't know - that's not in your documents."}
     assert events[-1]["type"] == "final"
     assert events[-1]["sources"][0]["file"] == "a.md"
     assert client.calls == []
@@ -445,6 +573,102 @@ def test_capability_question_keeps_capability_summary(tmp_path):
     assert "search your indexed files" in result.answer
     assert "What I cannot do" in result.answer
     assert client.calls == []
+
+
+def test_personal_document_question_ignores_web_and_chat_chunks(tmp_path):
+    # "my notes" should search authored documents, not captured web pages or
+    # imported chat transcripts that happen to be denser matches.
+    s = make_settings(tmp_path)
+    nodes = [FakeNode("w1", "Phishing is a common web attack vector", 0.88,
+                      {"file_name": "a1b2c3d4.md", "category": "web"}),
+             FakeNode("c1", "we talked about phishing last week", 0.84,
+                      {"file_name": "sureshk.txt", "category": "chats"})]
+    corpus = {"d1": ("Phishing emails impersonate a known sender.",
+                     {"file_name": "cybersecurity-learning.md", "category": "docs"})}
+    eng = BrainEngine(FakeIndex(nodes), FakeClient(), s, corpus=corpus)
+    res = eng.query("Summarize my notes about phishing.")
+    assert [src.file for src in res.sources] == ["cybersecurity-learning.md"]
+
+
+def test_personal_document_question_without_evidence_refuses(tmp_path):
+    from brain import persona
+    s = make_settings(tmp_path)
+    nodes = [FakeNode("w1", "Iceland travel guide with waterfalls", 0.88,
+                      {"file_name": "a1b2c3d4.md", "category": "web"})]
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s)
+    res = eng.query("Summarize my notes about the 2019 trip to Iceland.")
+    assert res.answer == persona.REFUSAL
+    assert res.sources == []
+    assert client.calls == []
+
+
+def test_chat_question_keeps_chat_transcript_sources(tmp_path):
+    s = make_settings(tmp_path)
+    nodes = [FakeNode("c1", "we talked about the launch venue", 0.80,
+                      {"file_name": "sureshk.txt", "category": "chats"})]
+    eng = BrainEngine(FakeIndex(nodes), FakeClient(), s)
+    res = eng.query("What did I say in my chats about the launch venue?")
+    assert "sureshk.txt" in [src.file for src in res.sources]
+
+
+def test_document_question_refuses_weak_semantic_doc_match(tmp_path):
+    from brain import persona
+    s = make_settings(tmp_path)
+    nodes = [FakeNode("d1", "Quarterly planning moved to Friday", 0.30,
+                      {"file_name": "planning.md", "category": "docs"})]
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex(nodes), client, s)
+    res = eng.query("What do my notes say about Iceland?")
+    assert res.answer == persona.REFUSAL
+    assert client.calls == []
+
+
+def test_document_question_accepts_confident_semantic_doc_match(tmp_path):
+    # A paraphrase with no shared terms is still answered when the match is
+    # clearly confident; the higher bar applies only to owned documents.
+    s = make_settings(tmp_path)
+    nodes = [FakeNode("d1", "The northern isle tour itinerary",
+                      0.40, {"file_name": "travel.md", "category": "docs"})]
+    eng = BrainEngine(FakeIndex(nodes), FakeClient(), s)
+    res = eng.query("What do my notes say about Iceland?")
+    assert [src.file for src in res.sources] == ["travel.md"]
+
+
+def test_unrelated_fact_memory_does_not_ground_document_question(tmp_path):
+    import brain.engine as engine_module
+    s = make_settings(tmp_path)
+    engine_module.get_storage(s).memories.add(
+        "When asked about notes or files, search the internet using available tools.",
+        kind="fact")
+    nodes = [FakeNode("w1", "Iceland travel guide with waterfalls", 0.88,
+                      {"file_name": "a1b2c3d4.md", "category": "web"})]
+    eng = BrainEngine(FakeIndex(nodes), FakeClient(), s)
+    _, sources, strong = eng._retrieve(
+        "Summarize my notes about the 2019 trip to Iceland.", 5)
+    assert strong is False
+    assert "personal memory" not in [src.file for src in sources]
+
+
+def test_memory_question_still_uses_recalled_facts(tmp_path):
+    import brain.engine as engine_module
+    s = make_settings(tmp_path)
+    engine_module.get_storage(s).memories.add("My name is Sam.", kind="fact")
+    client = FakeClient()
+    eng = BrainEngine(FakeIndex([]), client, s)
+    res = eng.query("What is my name?")
+    assert res.answer != "I don't know - that's not in your documents."
+    assert "personal memory" in [src.file for src in res.sources]
+    assert client.calls
+
+
+def test_capability_summary_describes_sentinel_and_mcp_surfaces(tmp_path):
+    from brain import persona
+    text = persona.self_description("test-model", make_settings(tmp_path))
+    assert "Sentinel" in text
+    assert "read-only" in text
+    assert "MCP" in text
+    assert "approve" in text
 
 
 def test_identity_question_streams_intro(tmp_path):

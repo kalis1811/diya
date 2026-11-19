@@ -101,7 +101,16 @@
     return bytes;
   }
 
-  const api = {SpeechVad, encodePcmWav};
+  function float32ToPcm16(samples) {
+    const pcm = new Int16Array(samples.length);
+    for (let index = 0; index < samples.length; index++) {
+      const value = Math.max(-1, Math.min(1, samples[index]));
+      pcm[index] = value < 0 ? value * 0x8000 : value * 0x7fff;
+    }
+    return pcm;
+  }
+
+  const api = {SpeechVad, encodePcmWav, float32ToPcm16};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DiyaVoiceCapture = api;
 })(globalThis);
