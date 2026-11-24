@@ -82,3 +82,35 @@ def test_mode_getters_return_none_without_a_row():
     storage = _storage_with_modes({})
     assert storage.get_conversation_mode("missing") is None
     assert storage.get_conversation_hacking("missing") is None
+
+
+def test_owner_feedback_changes_invalidate_the_learned_ranker(tmp_path):
+    storage = BrainStorage("", "diya", tmp_path / "memory.json")
+    example = storage.add(
+        "Question: How should I plan a trip?\nLiked answer style: Keep it concise.",
+        "example", "question", "How should I plan a trip?",
+    )
+    artifact = tmp_path / "torch-feedback-ranker.pt"
+    artifact.write_bytes(b"test checkpoint")
+
+    storage.add("The owner lives in Chennai", "fact")
+    assert artifact.exists()
+
+    storage.update(example["id"],
+                   "Question: How can I plan a weekend trip?\nLiked answer style: Keep it concise.",
+                   "example", "question")
+    assert not artifact.exists()
+
+    artifact.write_bytes(b"test checkpoint")
+    assert storage.delete(example["id"])
+    assert not artifact.exists()
+
+
+def test_liked_examples_keep_keyword_fallback_until_a_ranker_is_trained(tmp_path):
+    storage = BrainStorage("", "diya", tmp_path / "memory.json")
+    saved = storage.add(
+        "Question: How should I plan a trip?\nLiked answer style: Give a short itinerary.",
+        "example", "question", "How should I plan a trip?",
+    )
+
+    assert storage.liked_examples("Help me plan a trip", limit=1) == [saved["text"]]

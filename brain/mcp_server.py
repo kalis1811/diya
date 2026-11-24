@@ -211,7 +211,8 @@ def build_server(
         result = await _request(
             "/query", method="POST",
             payload={"question": clean_question, "top_k": top_k,
-                     "savage": False, "hacking": False},
+                     "savage": False, "hacking": False,
+                     "mcp_read_only": True},
         )
         return {
             "answer": result.get("answer", ""),

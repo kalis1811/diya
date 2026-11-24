@@ -6,6 +6,10 @@ class PiperError(VoiceError):
     pass
 
 
+class PhononError(VoiceError):
+    pass
+
+
 class VoskError(VoiceError):
     pass
 
@@ -28,31 +32,68 @@ def normalize_language(language: str | None) -> str | None:
 
 def resolve_tts(settings):
     """Load configured text-to-speech engine, returning engine and status."""
-    if settings.tts_engine.casefold() == "off":
+    selected = settings.tts_engine.casefold()
+    if selected == "off":
         return None, "off"
-    if settings.tts_engine.casefold() != "auto":
+    if selected not in {"auto", "phonon"}:
         return None, f"unsupported BRAIN_TTS_ENGINE value: {settings.tts_engine}"
-    try:
-        from brain.config import PROJECT_ROOT
-        from brain.piper import PiperEngine
-        from brain.tts_cache import CachedSpeech
+    from brain.config import PROJECT_ROOT
+    from brain.piper import PiperEngine
+    from brain.tts_cache import CachedSpeech
 
-        engine = PiperEngine.discover(settings)
-        if settings.tts_cache_entries > 0:
-            engine = CachedSpeech(
-                engine,
-                PROJECT_ROOT / "storage" / "tts_cache",
-                max_entries=settings.tts_cache_entries,
-                signature="|".join([
-                    settings.piper_voice,
-                    settings.piper_tamil_voice,
-                    str(settings.piper_length_scale),
-                    str(settings.piper_sentence_silence),
-                ]),
-            )
-        return engine, "ready"
+    piper = None
+    piper_error = ""
+    try:
+        piper = PiperEngine.discover(settings)
     except PiperError as exc:
-        return None, str(exc)
+        piper_error = str(exc)
+    if selected == "auto" and piper is None:
+        return None, piper_error
+
+    if selected == "phonon":
+        from brain import software_log
+        from brain.phonon import PhononEngine, PhononRouter
+
+        phonon = PhononEngine(
+            model=settings.phonon_model,
+            voice=settings.phonon_voice,
+            quant=settings.phonon_quant,
+            hf_token=settings.hf_token,
+        )
+
+        def note_failure(exc):
+            software_log.record(
+                settings, "voice_tts",
+                f"Phonon speech failed; the Piper voice answered instead: {exc}")
+
+        engine = PhononRouter(phonon, piper, on_failure=note_failure)
+        signature = "|".join([
+            "phonon", settings.phonon_model, settings.phonon_voice,
+            settings.phonon_quant, settings.piper_voice,
+            settings.piper_tamil_voice, str(settings.piper_length_scale),
+            str(settings.piper_sentence_silence),
+        ])
+        status = "ready" if piper is not None else (
+            "phonon ready; Piper unavailable, so Tamil and Phonon fallback are off "
+            f"({piper_error})")
+    else:
+        engine = piper
+        signature = "|".join([
+            settings.piper_voice,
+            settings.piper_tamil_voice,
+            str(settings.piper_length_scale),
+            str(settings.piper_sentence_silence),
+        ])
+        status = "ready"
+
+    if settings.tts_cache_entries > 0:
+        engine = CachedSpeech(
+            engine,
+            PROJECT_ROOT / "storage" / "tts_cache",
+            max_entries=settings.tts_cache_entries,
+            signature=signature,
+        )
+    return engine, status
 
 
 def resolve_stt(settings):

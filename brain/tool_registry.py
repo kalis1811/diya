@@ -1,9 +1,10 @@
 """Typed, permission-aware registry for the explicit capabilities Diya exposes."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from enum import IntEnum
+from threading import Lock
 from typing import Any, Callable
 
 
@@ -19,6 +20,12 @@ class ToolError(RuntimeError):
         self.retryable = retryable
 
 
+@dataclass
+class _RunGuard:
+    lock: Lock = field(default_factory=Lock)
+    abandoned: bool = False
+
+
 @dataclass(frozen=True)
 class ToolDefinition:
     name: str
@@ -31,6 +38,7 @@ class ToolDefinition:
     parallel_safe: bool = True
     idempotent: bool = True
     retry_attempts: int = 1
+    _guard: _RunGuard = field(default_factory=_RunGuard, compare=False, repr=False)
 
     def validate_arguments(self, arguments: dict[str, Any]) -> None:
         _validate_object(arguments, self.input_schema, "input")
@@ -40,18 +48,27 @@ class ToolDefinition:
 
     def execute(self, arguments: dict[str, Any]) -> Any:
         self.validate_arguments(arguments)
+        with self._guard.lock:
+            if self._guard.abandoned:
+                raise ToolError(
+                    f"{self.name} is still running after an earlier timeout; "
+                    "Diya did not start a second copy.")
+        executor = None
+        future = None
         try:
             executor = ThreadPoolExecutor(max_workers=1)
             future = executor.submit(self.handler, arguments)
             try:
                 result = future.result(timeout=self.timeout_seconds)
             except FutureTimeout as exc:
-                future.cancel()
-                retryable = (self.idempotent and self.permission is ToolPermission.READ_ONLY)
-                raise ToolError(f"{self.name} exceeded its {self.timeout_seconds:g}s timeout",
-                                retryable=retryable) from exc
-            finally:
-                executor.shutdown(wait=False, cancel_futures=True)
+                if future.done():
+                    result = future.result()
+                else:
+                    self._mark_abandoned(future)
+                    raise ToolError(
+                        f"{self.name} exceeded its {self.timeout_seconds:g}s timeout. "
+                        "The handler may still be running; automatic retry is disabled.",
+                        retryable=False) from exc
         except ToolError:
             raise
         except Exception as exc:
@@ -61,8 +78,21 @@ class ToolDefinition:
             }
             retryable = transient and self.idempotent and self.permission is ToolPermission.READ_ONLY
             raise ToolError(f"{self.name} failed: {exc}", retryable=retryable) from exc
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
         self.validate_output(result)
         return result
+
+    def _mark_abandoned(self, future) -> None:
+        with self._guard.lock:
+            self._guard.abandoned = True
+        future.cancel()
+        future.add_done_callback(self._clear_abandoned)
+
+    def _clear_abandoned(self, _future) -> None:
+        with self._guard.lock:
+            self._guard.abandoned = False
 
 
 class ToolRegistry:

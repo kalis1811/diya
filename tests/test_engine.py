@@ -2,7 +2,8 @@ from pathlib import Path
 import json
 
 from brain.config import Settings
-from brain.engine import BrainEngine, EmptyIndexError, QueryResult, Source
+from brain.engine import (BrainEngine, EmptyIndexError, QueryResult, Source,
+                          should_use_deep_thinking)
 from brain.ollama_client import ChatResult, OllamaDown
 from brain.llm import ModelCapabilities
 
@@ -57,6 +58,28 @@ def make_engine(settings, client=None, corpus=None):
 
 def make_settings(tmp_path):
     return Settings(raw_dir=tmp_path, index_path=tmp_path / "idx")
+
+
+def test_vague_help_request_gets_focus_contract(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+    eng.query("I need a breakthrough")
+    system = client.calls[0]["messages"][0]["content"]
+    assert "OPEN-ENDED REQUEST CONTRACT" in system
+
+
+def test_concrete_question_omits_focus_contract(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+    eng.query("What does HTTP 404 mean?")
+    assert "OPEN-ENDED REQUEST CONTRACT" not in client.calls[0]["messages"][0]["content"]
+
+
+def test_stream_vague_help_request_gets_focus_contract(tmp_path):
+    client = FakeClient()
+    eng = make_engine(make_settings(tmp_path), client)
+    list(eng.query_stream("I feel overwhelmed"))
+    assert "OPEN-ENDED REQUEST CONTRACT" in client.calls[0]["messages"][0]["content"]
 
 
 def test_query_returns_answer_sources_timing(tmp_path):
@@ -225,6 +248,25 @@ def test_deep_think_is_disabled_for_phi_mini(tmp_path):
     call = client.calls[0]
     assert call["think"] is False
     assert call["max_tokens"] is None
+
+
+def test_native_thinking_auto_activates_for_reliability_work():
+    capabilities = ModelCapabilities(
+        "ollama", "nemotron", True, True, True, True)
+    assert should_use_deep_thinking(
+        "Audit Diya, reproduce the failure, find the root cause, and verify the fix",
+        capabilities=capabilities)
+    assert should_use_deep_thinking(
+        "Improve this reasoning process", capabilities=capabilities)
+    assert not should_use_deep_thinking(
+        "What is the capital of France?", capabilities=capabilities)
+
+
+def test_reliability_prompt_does_not_force_unsupported_native_thinking():
+    capabilities = ModelCapabilities(
+        "ollama", "some-model", True, True, True, False)
+    assert not should_use_deep_thinking(
+        "Audit Diya and identify the root cause", capabilities=capabilities)
 
 
 def test_system_prompt_contains_context_and_rules(tmp_path):

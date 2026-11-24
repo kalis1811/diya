@@ -1,6 +1,7 @@
 import base64
 import dataclasses
 import json
+import threading
 import pytest
 
 from fastapi.testclient import TestClient
@@ -535,6 +536,110 @@ def test_query_ok_and_forwards_flags():
     assert eng.last_query == {"question": "Where is the venue in my notes?", "top_k": 3, "deep_think": True, "savage": False, "hacking": False}
 
 
+def test_memory_only_prompt_includes_dynamic_flow_and_open_ended_contract():
+    import brain.api as api_module
+    prompt = api_module._memory_only_system_prompt(
+        "I need a breakthrough.", "[Personal memory]\n(No saved facts.)", False,
+        preferences=[], corrections=[], liked_examples=[], savage=False, hacking=False)
+    assert "PRIVATE THINK FLOW" in prompt
+    assert "OPEN-ENDED REQUEST CONTRACT" in prompt
+    assert "draft_answer_from_relevant_evidence" in prompt
+
+
+def test_memory_only_prompt_keeps_personal_grounding_without_generic_focus():
+    import brain.api as api_module
+    from brain.persona import REFUSAL
+
+    prompt = api_module._memory_only_system_prompt(
+        "What did I tell you about my school?", "[Personal memory]\n(No saved facts.)", True,
+        preferences=[], corrections=[], liked_examples=[], savage=False, hacking=False)
+    assert "Answer only from the CONTEXT below" in prompt
+    assert REFUSAL in prompt
+    assert "OPEN-ENDED REQUEST CONTRACT" not in prompt
+
+
+class BlockingEngine(FakeEngine):
+    """Signals when two queries are in flight at once; fails if they serialize."""
+
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+        self.counter_lock = threading.Lock()
+        self.second_started = threading.Event()
+        self.release = threading.Event()
+
+    def query(self, question, **kwargs):
+        with self.counter_lock:
+            self.count += 1
+            if self.count >= 2:
+                self.second_started.set()
+        if not self.release.wait(5):
+            raise AssertionError("queries were serialized behind the engine lock")
+        return super().query(question, **kwargs)
+
+
+def test_concurrent_queries_are_not_serialized():
+    engine = BlockingEngine()
+    client = make_client(engine=engine)
+    responses = []
+
+    def ask():
+        responses.append(client.post(
+            "/query", json={"question": "Where is the venue in my notes?"}))
+
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert engine.second_started.wait(3), \
+            "the second query never started while the first was generating"
+    finally:
+        engine.release.set()
+    for thread in threads:
+        thread.join(10)
+    assert [response.status_code for response in responses] == [200, 200]
+
+
+class BlockingStreamEngine(FakeEngine):
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+        self.counter_lock = threading.Lock()
+        self.second_started = threading.Event()
+        self.release = threading.Event()
+
+    def query_stream(self, question, **kwargs):
+        with self.counter_lock:
+            self.count += 1
+            if self.count >= 2:
+                self.second_started.set()
+        if not self.release.wait(5):
+            raise AssertionError("streams were serialized behind the engine lock")
+        yield from super().query_stream(question, **kwargs)
+
+
+def test_concurrent_streams_are_not_serialized():
+    engine = BlockingStreamEngine()
+    client = make_client(engine=engine)
+    responses = []
+
+    def ask():
+        responses.append(client.post(
+            "/query/stream", json={"question": "Where is the venue in my notes?"}))
+
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    try:
+        assert engine.second_started.wait(3), \
+            "the second stream never started while the first was generating"
+    finally:
+        engine.release.set()
+    for thread in threads:
+        thread.join(10)
+    assert [response.status_code for response in responses] == [200, 200]
+
+
 def test_query_validation_error():
     client = make_client(engine=FakeEngine())
     assert client.post("/query", json={}).status_code == 422
@@ -712,6 +817,44 @@ def test_memory_update_api_keeps_user_in_control(tmp_path):
     assert updated.json()["memory"]["text"] == "I live in Coimbatore"
 
 
+@pytest.mark.parametrize("endpoint", ["/query", "/query/stream"])
+def test_final_review_applies_saved_correction_to_chat_output(
+        endpoint, tmp_path, monkeypatch):
+    import brain.api as api_module
+    from brain.response_review import ReviewResult
+    from brain.storage import BrainStorage
+
+    question = "What is 12 plus 30?"
+    storage = BrainStorage("", "diya-test", tmp_path / "memory.json")
+    storage.add(
+        f"Question: {question}\nCorrection: Put the result first.",
+        "correction", "question", question)
+    monkeypatch.setattr(api_module, "get_storage", lambda _settings: storage)
+    monkeypatch.setattr(api_module, "review_response", lambda *_args, **_kwargs:
+                        ReviewResult("The answer is 42.", True, 23, 5))
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        mongodb_uri="", tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+
+    response = client.post(endpoint, json={"question": question})
+
+    assert response.status_code == 200
+    if endpoint == "/query":
+        body = response.json()
+        assert body["answer"] == "The answer is 42."
+        assert body["timing"]["review_ms"] == 23
+    else:
+        events = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ")]
+        assert any(event.get("type") == "status"
+                   and event.get("text") == "Checking saved guidance" for event in events)
+        assert [event["text"] for event in events if event.get("type") == "delta"] == [
+            "The answer is 42."]
+        final = next(event for event in events if event.get("type") == "final")
+        assert final["review"] == "completed"
+        assert final["timing"]["review_ms"] == 23
+
+
 def test_caretaker_task_api_requires_authentication(tmp_path):
     settings = Settings(raw_dir=tmp_path / "raw", admin_password=TEST_ADMIN_PASSWORD,
                         tts_engine="off", stt_engine="off")
@@ -839,7 +982,10 @@ def test_hacking_prompt_requires_self_generated_step_lessons():
     assert "brevity rule does not apply" in text
 
 
-def test_hacking_teach_request_is_answered_by_the_model_itself(tmp_path):
+def test_hacking_teach_request_is_answered_by_the_model_itself(tmp_path, monkeypatch):
+    from brain.response_review import ReviewResult
+    monkeypatch.setattr("brain.api.review_response", lambda *_args, **kwargs:
+                        ReviewResult(kwargs["draft"], False))
     settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
                         tts_engine="off", stt_engine="off")
     client = make_client(settings=settings, engine=FakeEngine())
@@ -853,7 +999,10 @@ def test_hacking_teach_request_is_answered_by_the_model_itself(tmp_path):
     assert answer == "The venue is the old library."
 
 
-def test_hacking_teach_request_passes_hacking_to_the_engine():
+def test_hacking_teach_request_passes_hacking_to_the_engine(monkeypatch):
+    from brain.response_review import ReviewResult
+    monkeypatch.setattr("brain.api.review_response", lambda *_args, **kwargs:
+                        ReviewResult(kwargs["draft"], False))
     eng = FakeEngine()
     client = make_client(engine=eng)
     r = client.post("/query", json={"question": "teach me sql injection step by step",

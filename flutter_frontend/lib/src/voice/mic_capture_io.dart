@@ -32,23 +32,28 @@ class _IoMicRecording implements MicRecording {
 
 Future<MicRecording?> startMicRecording() async {
   final recorder = AudioRecorder();
-  if (!await recorder.hasPermission()) {
-    recorder.dispose();
-    return null;
+  try {
+    if (!await recorder.hasPermission()) {
+      await recorder.dispose();
+      return null;
+    }
+    final dir = await getTemporaryDirectory();
+    final path =
+        '${dir.path}${Platform.pathSeparator}diya_voice_'
+        '${DateTime.now().millisecondsSinceEpoch}.wav';
+    await recorder.start(
+      const RecordConfig(
+        encoder: AudioEncoder.wav,
+        sampleRate: 16000,
+        numChannels: 1,
+      ),
+      path: path,
+    );
+    return _IoMicRecording(recorder);
+  } catch (_) {
+    await recorder.dispose();
+    rethrow;
   }
-  final dir = await getTemporaryDirectory();
-  final path =
-      '${dir.path}${Platform.pathSeparator}diya_voice_'
-      '${DateTime.now().millisecondsSinceEpoch}.wav';
-  await recorder.start(
-    const RecordConfig(
-      encoder: AudioEncoder.wav,
-      sampleRate: 16000,
-      numChannels: 1,
-    ),
-    path: path,
-  );
-  return _IoMicRecording(recorder);
 }
 
 class _IoMicStream implements MicStream {

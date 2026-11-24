@@ -27,11 +27,15 @@ dependencies = [
     "pymongo>=4.13.0",
     "psutil>=7.0.0",
     "docx2txt>=0.9",
+    "ptts>=0.7.1",
 ]
 
 [project.optional-dependencies]
 whisper = ["faster-whisper>=1.2,<2", "av>=11,<19"]
 voice-assets = ["huggingface-hub>=0.25,<2"]
+pytorch-cu128 = [
+    "torch==2.11.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -40,8 +44,16 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["brain"]
 
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
 
 [dependency-groups]
 dev = ["httpx2>=1.0.0", "pytest>=8.0", "websockets>=15.0"]

@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from functools import lru_cache
+import logging
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
 from brain.memory import MemoryStore, infer_scope, memory_scope, scope_applies
+
+_logger = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -77,6 +80,14 @@ class BrainStorage:
     def memories(self):
         return self
 
+    def _invalidate_feedback_ranker(self) -> None:
+        artifact = self._fallback.path.with_name("torch-feedback-ranker.pt")
+        try:
+            artifact.unlink(missing_ok=True)
+        except OSError:
+            _logger.warning("Could not remove stale PyTorch feedback ranker at %s.",
+                            artifact, exc_info=True)
+
     def get_all(self) -> list[dict]:
         if self._db is None:
             return self._fallback.get_all()
@@ -101,6 +112,14 @@ class BrainStorage:
         """Return relevant liked answers for style guidance, not factual recall."""
         if limit < 1:
             return []
+        records = self.get_all()
+        from brain.torch_learning import rank_feedback_examples
+        learned = rank_feedback_examples(
+            question, records,
+            self._fallback.path.with_name("torch-feedback-ranker.pt"), limit,
+        )
+        if learned is not None:
+            return learned
         import re
         stop = {"the", "and", "for", "are", "but", "not", "you", "your", "with",
                 "from", "that", "this", "what", "where", "when", "how", "can",
@@ -108,7 +127,7 @@ class BrainStorage:
         terms = {word.casefold() for word in re.findall(r"[\w'-]+", question)
                  if len(word) > 2 and word.casefold() not in stop}
         ranked = []
-        for position, item in enumerate(self.get_all()):
+        for position, item in enumerate(records):
             if item["kind"] != "example":
                 continue
             scope = memory_scope(item)
@@ -125,7 +144,10 @@ class BrainStorage:
     def add(self, text: str, kind: str = "fact", scope: str | None = None,
             question: str = "") -> dict:
         if self._db is None:
-            return self._fallback.add(text, kind, scope, question)
+            result = self._fallback.add(text, kind, scope, question)
+            if kind == "example":
+                self._invalidate_feedback_ranker()
+            return result
         text = " ".join(text.split())
         if not text:
             raise ValueError("Memory text must not be blank.")
@@ -147,18 +169,34 @@ class BrainStorage:
         item = {"_id": uuid4().hex, "text": text, "text_key": key,
                 "kind": kind, "scope": scope, "created_at": _now()}
         self._db.memories.insert_one(item)
+        if kind == "example":
+            self._invalidate_feedback_ranker()
         return {"id": item["_id"], "text": text, "kind": kind,
                 "scope": scope, "created_at": item["created_at"]}
 
     def delete(self, memory_id: str) -> bool:
         if self._db is None:
-            return self._fallback.delete(memory_id)
-        return self._db.memories.delete_one({"_id": memory_id}).deleted_count > 0
+            target = next((item for item in self._fallback.get_all()
+                           if item.get("id") == memory_id), None)
+            deleted = self._fallback.delete(memory_id)
+            if deleted and target and target.get("kind") == "example":
+                self._invalidate_feedback_ranker()
+            return deleted
+        target = self._db.memories.find_one({"_id": memory_id}, {"kind": 1})
+        deleted = self._db.memories.delete_one({"_id": memory_id}).deleted_count > 0
+        if deleted and target and target.get("kind") == "example":
+            self._invalidate_feedback_ranker()
+        return deleted
 
     def update(self, memory_id: str, text: str, kind: str = "fact",
                scope: str | None = None) -> dict | None:
         if self._db is None:
-            return self._fallback.update(memory_id, text, kind, scope)
+            target = next((item for item in self._fallback.get_all()
+                           if item.get("id") == memory_id), None)
+            updated = self._fallback.update(memory_id, text, kind, scope)
+            if updated and target and (target.get("kind") == "example" or kind == "example"):
+                self._invalidate_feedback_ranker()
+            return updated
         text = " ".join(text.split())
         if not text:
             raise ValueError("Memory text must not be blank.")
@@ -181,6 +219,8 @@ class BrainStorage:
         self._db.memories.update_one({"_id": memory_id}, {"$set": {
             "text": text, "text_key": key, "kind": kind, "scope": scope,
             "updated_at": updated_at}})
+        if target.get("kind") == "example" or kind == "example":
+            self._invalidate_feedback_ranker()
         return {"id": memory_id, "text": text, "kind": kind, "scope": scope,
                 "created_at": target.get("created_at"), "updated_at": updated_at}
 

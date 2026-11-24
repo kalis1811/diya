@@ -164,7 +164,9 @@ def should_use_deep_thinking(question: str, requested: bool = False,
         r"debug|troubleshoot|step[ -]by[ -]step|multi[ -]step|prove|calculate|derive|"
         r"trade[ -]offs?|pros\s+and\s+cons|compare\s+(?:options|approaches|alternatives)|"
         r"explain\s+the\s+difference|what\s+would\s+happen\s+if|"
-        r"which\s+option\s+(?:is|would)|should\s+i\s+(?:choose|pick|do))\b",
+        r"which\s+option\s+(?:is|would)|should\s+i\s+(?:choose|pick|do)|"
+        r"audit|root[ -]cause|reproduc(?:e|tion)|impact\s+analysis|regression|"
+        r"verification|postmortem|reliability|reasoning\s+process|thinking\s+process)\b",
         question, re.I))
     if not requested and not automatic:
         return False
@@ -704,7 +706,8 @@ class BrainEngine:
                 corrections=_saved_corrections(self._settings, question),
                 liked_examples=_liked_answer_examples(self._settings, question),
                 reasoning_flow=reasoning_context.plan if reasoning_context else None,
-                savage=savage, hacking=hacking)},
+                savage=savage, hacking=hacking,
+                focus=persona.is_open_ended_ask(question) and not personal_question)},
             *(history or []),
             {"role": "user", "content": question},
         ]
@@ -875,7 +878,8 @@ class BrainEngine:
                 corrections=_saved_corrections(self._settings, question),
                 liked_examples=_liked_answer_examples(self._settings, question),
                 reasoning_flow=reasoning_context.plan if reasoning_context else None,
-                savage=savage, hacking=hacking)},
+                savage=savage, hacking=hacking,
+                focus=persona.is_open_ended_ask(question) and not personal_question)},
             *(history or []),
             {"role": "user", "content": question},
         ]

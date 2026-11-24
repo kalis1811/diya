@@ -56,9 +56,9 @@ echo Preparing Diya's Python environment...
 findstr /I /R /C:"^BRAIN_STT_ENGINE=faster-whisper$" .env >nul 2>&1
 if not errorlevel 1 (
     echo Preserving the Faster-Whisper local speech runtime...
-    uv sync --extra whisper
+    uv sync --extra whisper --extra pytorch-cu128
 ) else (
-    uv sync
+    uv sync --extra pytorch-cu128
 )
 if errorlevel 1 (
     echo Dependency setup failed. Check the message above and try again.

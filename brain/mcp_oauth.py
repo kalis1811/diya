@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -77,10 +78,25 @@ def _now() -> float:
 
 
 def _client_ip(request: Request) -> str:
-    # cloudflared sets CF-Connecting-IP; only loopback and the tunnel reach this port.
-    forwarded = (request.headers.get("cf-connecting-ip")
-                 or request.headers.get("x-forwarded-for", "").split(",")[0].strip())
-    return forwarded or (request.client.host if request.client else "unknown")
+    peer = request.client.host if request.client else None
+    if not peer:
+        return "unknown"
+    # Forwarded headers are only trustworthy when the direct peer is the local
+    # cloudflared proxy; a remote peer can set them to anything.
+    try:
+        trusted_proxy = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        trusted_proxy = False
+    if trusted_proxy:
+        forwarded = (request.headers.get("cf-connecting-ip")
+                     or request.headers.get("x-forwarded-for", "").split(",")[0].strip())
+        forwarded = forwarded.strip()
+        if forwarded:
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
+    return peer
 
 
 class _TokenStore:
@@ -403,11 +419,14 @@ class FileOAuthProvider(OAuthAuthorizationServerProvider[
       <div class="card">
         <p class="eyebrow">Diya // remote MCP</p>
         <h1>Authorize access</h1>
-        <p class="lede"><strong>{html.escape(client_name)}</strong> wants to ask Diya
-        questions and read its knowledge index.</p>
+        <p class="lede"><strong>{html.escape(client_name)}</strong> wants read-only access
+        to Diya's local knowledge, saved memories, and Sentinel reports.</p>
         <ul class="scope">
-          <li>Read-only: no files, settings, reminders, or messages can be changed.</li>
-          <li>Requests return Diya's answers and source names only.</li>
+          <li>Diya can return answers, source names, saved-memory matches, and host security
+              details such as findings, incidents, and network connections.</li>
+          <li>The client can request a local Sentinel scan; resulting findings are saved by Diya.</li>
+          <li>MCP chat cannot read the calendar, search the web, create email drafts, save memories,
+              create reminders, open websites, or change Diya settings or files.</li>
           <li>You can revoke access at any time by deleting
               <code>data/secrets/mcp_oauth.json</code> and reconnecting.</li>
         </ul>

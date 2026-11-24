@@ -87,12 +87,33 @@ class ChatController extends ChangeNotifier {
   String get provider => health?['provider']?.toString() ?? '';
   int get indexedChunks => health?['indexed_chunks'] as int? ?? 0;
 
-  Future<void> connect(String baseUrl, String username, String password,
-      {http.Client? httpClient}) async {
+  Future<void> connect(
+    String baseUrl,
+    String username,
+    String password, {
+    http.Client? httpClient,
+  }) async {
+    final normalized = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(normalized);
+    const localHosts = {'localhost', '127.0.0.1', '::1', '10.0.2.2'};
+    if (uri == null ||
+        !uri.hasAuthority ||
+        uri.host.isEmpty ||
+        !{'http', 'https'}.contains(uri.scheme) ||
+        uri.userInfo.isNotEmpty) {
+      error = 'Enter a valid Diya server address using HTTP or HTTPS.';
+      notifyListeners();
+      return;
+    }
+    if (uri.scheme == 'http' && !localHosts.contains(uri.host.toLowerCase())) {
+      error =
+          'Use HTTPS for a remote Diya server to protect your login password.';
+      notifyListeners();
+      return;
+    }
     connecting = true;
     error = null;
     notifyListeners();
-    final normalized = baseUrl.trim().replaceFirst(RegExp(r'/+$'), '');
     final client = DiyaApiClient(
       baseUrl: normalized,
       username: username.trim(),
@@ -142,7 +163,7 @@ class ChatController extends ChangeNotifier {
       health = await client.get('/health');
       notifyListeners();
       await _claimWebTrainingPrompt(client);
-    } on DiyaApiException {
+    } on Exception {
       // A transient health failure must not tear down the chat surface.
     }
   }
@@ -164,7 +185,7 @@ class ChatController extends ChangeNotifier {
         health = await client.get('/health');
         notifyListeners();
       }
-    } on DiyaApiException {
+    } on Exception {
       // A threshold reminder can be retried on the next health refresh.
     } finally {
       _claimingWebTrainingPrompt = false;
@@ -183,13 +204,14 @@ class ChatController extends ChangeNotifier {
       conversations = (result['conversations'] as List? ?? [])
           .cast<Map<String, dynamic>>();
       notifyListeners();
-    } on DiyaApiException {
+    } on Exception {
       // Keep the last known list; the next refresh will retry.
     }
   }
 
   Future<void> newConversation() async {
     if (busy) return;
+    error = null;
     _querySub?.cancel();
     conversationId = null;
     savageActive = false;
@@ -202,10 +224,11 @@ class ChatController extends ChangeNotifier {
         conversationId = result['id']?.toString();
       } on DiyaApiException catch (e) {
         error = e.message;
+      } on Exception {
+        error = 'Could not save this conversation. Check the connection and try again.';
       }
     }
     messages = [];
-    error = null;
     notifyListeners();
     await refreshConversations();
   }
@@ -359,13 +382,16 @@ class ChatController extends ChangeNotifier {
 
   List<Map<String, String>> _historyPayload() {
     final priorMessages = messages
-        .where((message) =>
-            !message.streaming &&
-            (message.role == 'user' || message.role == 'assistant') &&
-            message.content.trim().isNotEmpty)
+        .where(
+          (message) =>
+              !message.streaming &&
+              (message.role == 'user' || message.role == 'assistant') &&
+              message.content.trim().isNotEmpty,
+        )
         .toList();
-    final historyStart =
-        priorMessages.length > 8 ? priorMessages.length - 8 : 0;
+    final historyStart = priorMessages.length > 8
+        ? priorMessages.length - 8
+        : 0;
     return priorMessages.skip(historyStart).map((message) {
       final codePoints = message.content.runes.toList();
       final content = codePoints.length > 2000
@@ -437,7 +463,11 @@ class ChatController extends ChangeNotifier {
           conversationId: mongoReady ? conversationId : null,
           history: _historyPayload(),
         )
-        .listen(handleVoiceEvent, onError: _onStreamError, onDone: _onStreamDone);
+        .listen(
+          handleVoiceEvent,
+          onError: _onStreamError,
+          onDone: _onStreamDone,
+        );
   }
 
   void handleVoiceEvent(VoiceEvent event) {
@@ -446,8 +476,11 @@ class ChatController extends ChangeNotifier {
       if (text.isNotEmpty) {
         messages.add(ChatMessage(role: 'user', content: text));
       }
-      _streamingMessage =
-          ChatMessage(role: 'assistant', content: '', streaming: true);
+      _streamingMessage = ChatMessage(
+        role: 'assistant',
+        content: '',
+        streaming: true,
+      );
       messages.add(_streamingMessage!);
       busy = true;
       activityStatus = 'Thinking through your question';

@@ -115,10 +115,10 @@ class DiyaApiClient {
     String conversationId, {
     bool? savage,
     bool? hacking,
-  }) => post(
-    '/conversations/${Uri.encodeComponent(conversationId)}/mode',
-    {'savage': ?savage, 'hacking': ?hacking},
-  );
+  }) => post('/conversations/${Uri.encodeComponent(conversationId)}/mode', {
+    'savage': ?savage,
+    'hacking': ?hacking,
+  });
 
   Future<Map<String, dynamic>> submitFeedback({
     required String question,
@@ -212,10 +212,9 @@ class DiyaApiClient {
   Future<Map<String, dynamic>> sentinelSetFindingStatus(
     String id,
     String status,
-  ) => post(
-    '/sentinel/events/${Uri.encodeComponent(id)}/status',
-    {'status': status},
-  );
+  ) => post('/sentinel/events/${Uri.encodeComponent(id)}/status', {
+    'status': status,
+  });
 
   Future<Map<String, dynamic>> sentinelLearning() => get('/sentinel/learning');
 
@@ -256,10 +255,8 @@ class DiyaApiClient {
     '${status == null ? '' : '&status=${Uri.encodeQueryComponent(status)}'}',
   );
 
-  Future<Map<String, dynamic>> approveSentinelAction(String id) => post(
-    '/sentinel/actions/${Uri.encodeComponent(id)}/approve',
-    {},
-  );
+  Future<Map<String, dynamic>> approveSentinelAction(String id) =>
+      post('/sentinel/actions/${Uri.encodeComponent(id)}/approve', {});
 
   Future<Map<String, dynamic>> denySentinelAction(String id) =>
       post('/sentinel/actions/${Uri.encodeComponent(id)}/deny', {});
@@ -408,8 +405,11 @@ class DiyaApiClient {
           ..fields['deep_think'] = deepThink.toString()
           ..fields['history'] = jsonEncode(history)
           ..files.add(
-            http.MultipartFile.fromBytes('file', wavBytes,
-                filename: 'utterance.wav'),
+            http.MultipartFile.fromBytes(
+              'file',
+              wavBytes,
+              filename: 'utterance.wav',
+            ),
           );
         if (conversationId != null) {
           request.fields['conversation_id'] = conversationId;
@@ -418,9 +418,7 @@ class DiyaApiClient {
           final response = await _client.send(request);
           if (response.statusCode != 200) {
             final body = await response.stream.bytesToString();
-            controller.addError(
-              _exceptionFromBody(response.statusCode, body),
-            );
+            controller.addError(_exceptionFromBody(response.statusCode, body));
             await controller.close();
             return;
           }
@@ -458,9 +456,7 @@ class DiyaApiClient {
     final result = await post('/voice/session/token', {});
     final token = result['token']?.toString();
     if (token == null || token.isEmpty) {
-      throw const DiyaApiException(
-        'Diya did not issue a voice session token.',
-      );
+      throw const DiyaApiException('Diya did not issue a voice session token.');
     }
     final base = Uri.parse(baseUrl);
     final uri = base.replace(

@@ -29,8 +29,10 @@ from brain.config import get_settings
 from brain.engine import EmptyIndexError, should_use_deep_thinking
 from brain.document_reading import safe_filename
 from brain.ollama_client import OllamaDown, OllamaError
+from brain.response_review import review_response
 from brain.document_reading import MAX_UPLOAD_BYTES, extract_and_summarize
 from brain.llm import create_llm_provider
+from brain.reasoning import ReasoningPipeline
 from brain import persona
 from brain.conversation_state import ConversationStateManager
 from brain import software_log
@@ -41,7 +43,8 @@ from brain.memory import (
     parse_remember_command,
     topics_for_question,
 )
-from brain.voice import PiperError, VoiceError, normalize_language, resolve_stt, resolve_tts
+from brain.voice import VoiceError, normalize_language, resolve_stt, resolve_tts
+from brain.locks import ReadWriteLock
 from brain.storage import get_storage
 from brain.scheduling import appointment_schedule
 from brain.reminders import parse_reminder
@@ -374,6 +377,7 @@ class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=8000)
     top_k: int | None = Field(default=None, ge=1, le=20)
     deep_think: bool = False
+    mcp_read_only: bool = False
     conversation_id: str | None = Field(default=None, min_length=1, max_length=64)
     history: list[ConversationContextMessage] = Field(
         default_factory=list, max_length=MAX_HISTORY_TURNS)
@@ -719,6 +723,21 @@ def _persist_stream_turn(storage, conversation_id: str | None, question: str,
     return True
 
 
+def _memory_only_system_prompt(question: str, context: str, personal_question: bool,
+                               *, preferences: list[str], corrections: list[str],
+                               liked_examples: list[str], savage: bool,
+                               hacking: bool) -> str:
+    """Build the same persona and request plan when no knowledge engine is loaded."""
+    reasoning_context = ReasoningPipeline().understand(question)
+    return persona.build_system_prompt(
+        context, grounded_only=personal_question,
+        preferences=preferences, corrections=corrections,
+        liked_examples=liked_examples,
+        reasoning_flow=reasoning_context.plan,
+        savage=savage, hacking=hacking,
+        focus=persona.is_open_ended_ask(question) and not personal_question)
+
+
 def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=None,
                caretaker=None, sentinel=None) -> FastAPI:
     settings = settings or get_settings()
@@ -729,13 +748,50 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
     stt_status = "ready" if stt is not None else None
     if stt is None:
         stt, stt_status = resolve_stt(settings)
-    engine_lock = Lock()
+    engine_lock = ReadWriteLock()
     storage = get_storage(settings)
     memory_store = storage.memories
     conversation_states = ConversationStateManager(storage)
     caretaker = caretaker or CaretakerLedger(settings.task_path)
     gmail = GmailIntegration(settings)
     sentinel = sentinel or build_sentinel(settings)
+
+    def response_review_plan(question: str, savage: bool, hacking: bool):
+        """Build conditional post-generation guidance without reviewing plain turns."""
+        try:
+            memories = memory_store.recall(question)
+            preferences = memory_store.preferences(question)
+            corrections = [item["text"] for item in memories
+                           if item["kind"] == "correction"]
+            liked_examples = memory_store.liked_examples(question)
+            needed = bool(preferences or corrections or liked_examples or savage or hacking)
+            system_prompt = persona.build_system_prompt(
+                "", preferences=preferences, corrections=corrections,
+                liked_examples=liked_examples, savage=savage, hacking=hacking)
+            return needed, system_prompt
+        except Exception as exc:
+            software_log.record(
+                settings, "response_review_context_failed",
+                f"Saved guidance could not be loaded for the final answer review "
+                f"({type(exc).__name__}); the original answer will be kept.")
+            return False, ""
+
+    def review_answer(question: str, answer: str, sources: list[dict] | None,
+                      savage: bool, hacking: bool, timing: dict | None = None,
+                      plan: tuple[bool, str] | None = None):
+        """Apply the final persona/correction pass and account for its cost."""
+        needed, system_prompt = plan or response_review_plan(question, savage, hacking)
+        if not needed:
+            return answer, timing or {}, False
+        reviewed = review_response(
+            llm_provider, question=question, draft=answer,
+            system_prompt=system_prompt, sources=sources,
+            keep_alive=settings.keep_alive)
+        updated_timing = dict(timing or {})
+        updated_timing["review_ms"] = reviewed.duration_ms
+        updated_timing["generate_ms"] = int(updated_timing.get("generate_ms", 0)) + reviewed.duration_ms
+        updated_timing["tokens"] = int(updated_timing.get("tokens", 0)) + reviewed.tokens
+        return reviewed.answer, updated_timing, reviewed.reviewed
 
     def research_search_provider(query: str):
         # Cybersecurity changes quickly and benefits from broad technical
@@ -838,7 +894,8 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
         """Research general factual questions and cite retrieved pages when available."""
         if not _should_research_chat(question):
             return None
-        if hacking and _is_security_learning_question(question):
+        if (hacking and _is_security_learning_question(question)
+                and not _asks_to_be_taught(question)):
             # The curated path is authoritative here; a web round-trip only
             # adds latency and can attach unrelated hits (growth hacking).
             return {
@@ -869,7 +926,8 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
             }
         citations = result.get("citations", [])
         answer = result.get("summary", "I couldn't retrieve usable sources to verify that.")
-        if hacking and _is_security_learning_question(question):
+        if (hacking and _is_security_learning_question(question)
+                and not _asks_to_be_taught(question)):
             # Small local models often summarize the search hits but ignore a
             # request for a learning path; the curated list is authoritative.
             answer = _hacking_learning_resources()
@@ -1115,7 +1173,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 + f"\nRecipient: {intent.recipient}")},
         ]
         try:
-            with engine_lock:
+            with engine_lock.read():
                 result = llm_provider.chat(
                         messages, max_tokens=512, keep_alive=settings.keep_alive)
             subject, body = parse_generated_draft(result.text)
@@ -1179,7 +1237,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                         if path.is_file() and not path.name.startswith(".")),
                        key=str.casefold) if folder.exists() else []
         active_engine = current_engine()
-        with engine_lock:
+        with engine_lock.read():
             active_engine = engine or active_engine
             chunks = active_engine.chunk_count() if active_engine else 0
         if not names:
@@ -1942,7 +2000,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 if path.is_file() and not path.name.startswith("."):
                     files.append({"name": path.name, "size": path.stat().st_size})
         active_engine = current_engine()
-        with engine_lock:
+        with engine_lock.read():
             active_engine = engine or active_engine
             chunks = active_engine.chunk_count() if active_engine else 0
         return {"files": files,
@@ -2436,6 +2494,12 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
 
         def save_turn(result: dict) -> dict:
             result = {**result, "savage": savage, "hacking": hacking}
+            answer, timing, _reviewed = review_answer(
+                req.question, str(result.get("answer", "")),
+                result.get("sources", []), savage, hacking,
+                result.get("timing"))
+            result["answer"] = answer
+            result["timing"] = timing
             if req.conversation_id and storage.mongo_ready:
                 if storage.get_conversation(req.conversation_id) is None:
                     raise HTTPException(404, "Conversation not found. Start a new chat and try again.")
@@ -2460,57 +2524,57 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
         try:
-            web_followup = _web_search_followup_answer(
+            web_followup = (None if req.mcp_read_only else _web_search_followup_answer(
                 req.question, storage, req.conversation_id, req.history,
-                llm_provider, settings.keep_alive)
+                llm_provider, settings.keep_alive))
         except OllamaDown as e:
             raise HTTPException(503, f"Ollama inference service is not reachable: {e}.") from e
         except OllamaError as e:
             raise HTTPException(503, f"Ollama request failed: {e}") from e
         if web_followup is not None:
             return save_turn(web_followup)
-        news_answer = get_news_answer(req.question, settings)
+        news_answer = None if req.mcp_read_only else get_news_answer(req.question, settings)
         if news_answer is not None:
             return save_turn({"answer": news_answer, "sources": [],
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        reminder_result = handle_reminder(req.question, history)
+        reminder_result = None if req.mcp_read_only else handle_reminder(req.question, history)
         if reminder_result is not None:
             return save_turn(reminder_result)
-        calendar_answer = handle_calendar_question(req.question, history)
+        calendar_answer = None if req.mcp_read_only else handle_calendar_question(req.question, history)
         if calendar_answer is not None:
             return save_turn({"answer": calendar_answer, "sources": [],
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        email_answer = handle_email_request(req.question, history)
+        email_answer = None if req.mcp_read_only else handle_email_request(req.question, history)
         if email_answer is not None:
             return save_turn({"answer": email_answer, "sources": [],
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        remembered = parse_remember_command(req.question)
+        remembered = None if req.mcp_read_only else parse_remember_command(req.question)
         if remembered:
             item = memory_store.add(remembered, inferred_kind(remembered))
             return save_turn({"answer": "Got it — I'll remember that.", "sources": [],
                     "memory": item, "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                                  "tokens": 0, "tok_per_s": 0.0}})
-        preference = parse_preference_command(req.question)
+        preference = None if req.mcp_read_only else parse_preference_command(req.question)
         if preference:
             item = memory_store.add(preference, "preference")
             return save_turn({"answer": "Got it — I'll use that preference in future answers.",
                     "sources": [], "memory": item,
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        action_answer = run_browser_command(req.question, browser_opener)
+        action_answer = None if req.mcp_read_only else run_browser_command(req.question, browser_opener)
         if action_answer is not None:
             return save_turn({"answer": action_answer, "sources": [],
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        scheduled_answer = appointment_schedule(req.question)
+        scheduled_answer = None if req.mcp_read_only else appointment_schedule(req.question)
         if scheduled_answer is not None:
             return save_turn({"answer": scheduled_answer, "sources": [],
                     "timing": {"retrieve_ms": 0, "generate_ms": 0,
                                "tokens": 0, "tok_per_s": 0.0}})
-        if _is_sentinel_question(req.question) and not (
+        if not req.mcp_read_only and _is_sentinel_question(req.question) and not (
                 hacking and _is_security_learning_question(req.question)):
             status_chat = (sentinel_status_chat(req.question)
                            or sentinel_stored_chat(req.question))
@@ -2520,12 +2584,15 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 req.question, deep_think=req.deep_think)
             if sentinel_answer is not None:
                 return save_turn(sentinel_answer)
-        researched = (None if hacking and _is_security_learning_question(req.question)
+        hacking_lesson = (hacking and _is_security_learning_question(req.question)
+                          and _asks_to_be_taught(req.question))
+        researched = (None if req.mcp_read_only or
+                      (hacking and _is_security_learning_question(req.question))
                       else chat_research_with_agent(
                           req.question, deep_think=req.deep_think))
-        if researched is None:
-            researched = chat_research_answer(
-                req.question, deep_think=req.deep_think, hacking=hacking)
+        if researched is None and not req.mcp_read_only:
+            researched = (None if hacking_lesson else chat_research_answer(
+                req.question, deep_think=req.deep_think, hacking=hacking))
         if researched is not None:
             return save_turn(researched)
         active_engine = current_engine()
@@ -2540,8 +2607,8 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                     f"({item['kind']}) {item['text']}" for item in memories)
                 try:
                     messages = [
-                        {"role": "system", "content": persona.build_system_prompt(
-                            context, grounded_only=personal_question,
+                        {"role": "system", "content": _memory_only_system_prompt(
+                            req.question, context, personal_question,
                             preferences=memory_store.preferences(req.question),
                             corrections=[item["text"] for item in memories
                                          if item["kind"] == "correction"],
@@ -2576,7 +2643,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                           "savage": savage, "hacking": hacking}
             if history:
                 query_args["history"] = history
-            with engine_lock:
+            with engine_lock.read():
                 active_engine = engine or active_engine
                 res = active_engine.query(req.question, **query_args)
         except OllamaDown as e:
@@ -2596,7 +2663,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
         try:
             language = normalize_language(req.language)
             audio = _synthesize_audio(tts, req.text.strip(), language)
-        except PiperError as e:
+        except VoiceError as e:
             raise HTTPException(503, f"Could not create voice reply: {e}") from e
         return Response(content=audio, media_type="audio/wav",
                         headers={"Content-Disposition": 'inline; filename="diya.wav"'})
@@ -2660,7 +2727,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                     _synthesize_audio, tts, result["answer"],
                     getattr(transcript, "language", None))
                 audio_base64 = base64.b64encode(audio).decode("ascii")
-            except PiperError as e:
+            except VoiceError as e:
                 raise HTTPException(503, f"Could not create voice reply: {e}") from e
         return {**result, "transcript": transcript.text,
                 "transcription_confidence": transcript.confidence,
@@ -2729,7 +2796,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
         result = query(req)
         try:
             audio = tts.synthesize(result["answer"])
-        except PiperError as e:
+        except VoiceError as e:
             raise HTTPException(503, f"Could not create voice reply: {e}") from e
         return {**result, "audio_format": "wav",
                 "audio_base64": base64.b64encode(audio).decode("ascii")}
@@ -2782,14 +2849,20 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
         except OllamaError as e:
             raise HTTPException(503, f"Ollama request failed: {e}") from e
         if web_followup is not None:
-            if req.conversation_id and storage.mongo_ready:
-                storage.append_message(req.conversation_id, "user", req.question)
-                storage.append_message(req.conversation_id, "assistant", web_followup["answer"],
-                                       web_followup.get("sources", []))
+            review_plan = response_review_plan(req.question, savage, hacking)
             def web_followup_sse():
                 yield f"data: {json.dumps({'type': 'status', 'text': 'Using your recent web research'}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'delta', 'text': web_followup['answer']}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'final', 'sources': web_followup.get('sources', []), 'timing': web_followup['timing']}, ensure_ascii=False)}\n\n"
+                if review_plan[0]:
+                    yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                answer, timing, _ = review_answer(
+                    req.question, web_followup["answer"], web_followup.get("sources", []),
+                    savage, hacking, web_followup.get("timing"), plan=review_plan)
+                if req.conversation_id and storage.mongo_ready:
+                    storage.append_message(req.conversation_id, "user", req.question)
+                    storage.append_message(req.conversation_id, "assistant", answer,
+                                           web_followup.get("sources", []))
+                yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'final', 'sources': web_followup.get('sources', []), 'timing': timing}, ensure_ascii=False)}\n\n"
             return sse_response(web_followup_sse)
         news_answer = get_news_answer(req.question, settings)
         if news_answer is not None:
@@ -2879,8 +2952,11 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 yield f"data: {json.dumps({'type': 'delta', 'text': answer['answer']}, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps({'type': 'final', 'sources': answer.get('sources', []), 'agent': answer.get('agent', {}), 'timing': answer['timing']}, ensure_ascii=False)}\n\n"
             return sse_response(sentinel_sse)
-        if _should_research_chat(req.question):
+        hacking_lesson = (hacking and _is_security_learning_question(req.question)
+                          and _asks_to_be_taught(req.question))
+        if _should_research_chat(req.question) and not hacking_lesson:
             def research_sse():
+                review_plan = response_review_plan(req.question, savage, hacking)
                 curated = hacking and _is_security_learning_question(req.question)
                 if not curated:
                     yield f"data: {json.dumps({'type': 'status', 'text': 'Selecting a read-only research tool'}, ensure_ascii=False)}\n\n"
@@ -2896,13 +2972,18 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 if researched is None:
                     yield f"data: {json.dumps({'type': 'error', 'detail': 'Web research could not be started.'}, ensure_ascii=False)}\n\n"
                     return
+                if review_plan[0]:
+                    yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                answer, timing, _ = review_answer(
+                    req.question, researched["answer"], researched.get("sources", []),
+                    savage, hacking, researched.get("timing"), plan=review_plan)
                 if req.conversation_id and storage.mongo_ready:
                     storage.append_message(req.conversation_id, "user", req.question)
-                    storage.append_message(req.conversation_id, "assistant", researched["answer"],
+                    storage.append_message(req.conversation_id, "assistant", answer,
                                            researched.get("sources", []))
                 yield f"data: {json.dumps({'type': 'status', 'text': 'Preparing an answer from source findings'}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'delta', 'text': researched['answer']}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'final', 'sources': researched.get('sources', []), 'timing': researched['timing']}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
+                yield f"data: {json.dumps({'type': 'final', 'sources': researched.get('sources', []), 'timing': timing}, ensure_ascii=False)}\n\n"
             return sse_response(research_sse)
         active_engine = current_engine()
         if active_engine is None:
@@ -2914,13 +2995,15 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
             if evidence or not personal_question:
                 context = "[Personal memory]\n" + "\n".join(
                     f"({item['kind']}) {item['text']}" for item in memories)
+                review_plan = response_review_plan(req.question, savage, hacking)
                 def memory_sse():
                     try:
+                        answer_parts = []
                         yield f"data: {json.dumps({'type': 'status', 'text': 'Checking your saved preferences'}, ensure_ascii=False)}\n\n"
                         yield f"data: {json.dumps({'type': 'status', 'text': 'Preparing a clear answer'}, ensure_ascii=False)}\n\n"
                         for delta in llm_provider.chat_stream([
-                            {"role": "system", "content": persona.build_system_prompt(
-                                context, grounded_only=personal_question,
+                            {"role": "system", "content": _memory_only_system_prompt(
+                                req.question, context, personal_question,
                                 preferences=memory_store.preferences(req.question),
                                 corrections=[item["text"] for item in memories
                                              if item["kind"] == "correction"],
@@ -2936,8 +3019,20 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                                 req.question, req.deep_think, settings.llm_model,
                                 llm_provider.model_capabilities()) else None,
                             keep_alive=settings.keep_alive):
-                            yield f"data: {json.dumps({'type': 'delta', 'text': delta}, ensure_ascii=False)}\n\n"
-                        yield f"data: {json.dumps({'type': 'final', 'sources': [{'file': 'personal memory', 'snippet': item['text'][:200], 'score': 1.0} for item in evidence], 'timing': {'retrieve_ms': 0}}, ensure_ascii=False)}\n\n"
+                            if review_plan[0]:
+                                answer_parts.append(delta)
+                            else:
+                                yield f"data: {json.dumps({'type': 'delta', 'text': delta}, ensure_ascii=False)}\n\n"
+                        sources = [{'file': 'personal memory', 'snippet': item['text'][:200],
+                                    'score': 1.0} for item in evidence]
+                        timing = {'retrieve_ms': 0}
+                        if review_plan[0]:
+                            yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                            answer, timing, _ = review_answer(
+                                req.question, ''.join(answer_parts), sources,
+                                savage, hacking, timing, plan=review_plan)
+                            yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
+                        yield f"data: {json.dumps({'type': 'final', 'sources': sources, 'timing': timing}, ensure_ascii=False)}\n\n"
                     except OllamaError as e:
                         yield f"data: {json.dumps({'type': 'error', 'detail': str(e)}, ensure_ascii=False)}\n\n"
                 return sse_response(memory_sse)
@@ -2945,15 +3040,31 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 yield f"data: {json.dumps({'type': 'delta', 'text': persona.REFUSAL}, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps({'type': 'final', 'sources': [], 'timing': {'retrieve_ms': 0}}, ensure_ascii=False)}\n\n"
             return sse_response(refusal_sse)
+        review_plan = response_review_plan(req.question, savage, hacking)
         def sse():
             try:
+                answer_parts = []
                 stream_args = {"top_k": req.top_k, "deep_think": req.deep_think,
                                "savage": savage, "hacking": hacking}
                 if history:
                     stream_args["history"] = history
-                with engine_lock:
+                with engine_lock.read():
                     stream_engine = engine or active_engine
                     for event in stream_engine.query_stream(req.question, **stream_args):
+                        if review_plan[0] and event.get("type") == "delta":
+                            answer_parts.append(str(event.get("text", "")))
+                            continue
+                        if review_plan[0] and event.get("type") == "final":
+                            yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                            sources = event.get("sources", [])
+                            timing = event.get("timing", {})
+                            answer, timing, reviewed = review_answer(
+                                req.question, ''.join(answer_parts), sources,
+                                savage, hacking, timing, plan=review_plan)
+                            event["timing"] = timing
+                            if reviewed:
+                                event["review"] = "completed"
+                            yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
                         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except OllamaError as e:
                 yield f"data: {json.dumps({'type': 'error', 'detail': str(e)})}\n\n"

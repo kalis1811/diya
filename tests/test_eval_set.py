@@ -49,7 +49,8 @@ def test_eval_set_is_well_formed_and_large_enough():
                                   "abstain"}
         assert int(case["budget_ms"]) > 0
         evidence = (case.get("answer_contains") or case.get("answer_contains_any")
-                    or case.get("sources_any") or case.get("sources_all"))
+                    or case.get("sources_any") or case.get("sources_all")
+                    or (case.get("answer_not_contains") and case.get("answer_min_chars")))
         assert evidence, f"{case['id']} declares no checkable evidence"
 
 
@@ -132,6 +133,27 @@ def test_check_case_requires_every_sources_all_entry():
                     "sources": [{"file": "a.md", "snippet": "x"},
                                 {"file": "b.md", "snippet": "y"}]}, 10)
     assert both == []
+
+
+def test_check_case_rejects_deflection_and_too_short_answers():
+    runner = _runner()
+    case = {"id": "open", "expect": "model", "budget_ms": 30000,
+            "answer_not_contains": ["tell me what you're trying to achieve"],
+            "answer_min_chars": 120}
+    deflected = runner.check_case(
+        case, 200, {"answer": "I'm here to help. Tell me what you're trying to achieve "
+                              "and we can break it down together.", "timing": {"tokens": 20}}, 10)
+    assert any("banned" in failure for failure in deflected)
+    short = runner.check_case(
+        case, 200, {"answer": "What do you want?", "timing": {"tokens": 5}}, 10)
+    assert any("too short" in failure for failure in short)
+    clean = runner.check_case(
+        case, 200, {"answer": "Assuming your goal is to get Diya unstuck, here are three "
+                              "moves. 1. Pick one deliverable for this week and write its "
+                              "done condition. 2. Timebox a first slice to ninety minutes "
+                              "today. 3. Review the result tomorrow and keep what moved.",
+                    "timing": {"tokens": 90}}, 10)
+    assert clean == []
 
 
 def test_check_case_matches_pdf_source_with_page_suffix():

@@ -33,6 +33,10 @@ _DEFAULTS = {
     "BRAIN_PIPER_LENGTH_SCALE": "1.0",
     "BRAIN_PIPER_SENTENCE_SILENCE": "0.2",
     "BRAIN_PIPER_TIMEOUT_SECONDS": "60",
+    "BRAIN_PHONON_MODEL": "hf://gradium/phonon-40m-en",
+    "BRAIN_PHONON_VOICE": "",
+    "BRAIN_PHONON_QUANT": "q8_0",
+    "BRAIN_HF_TOKEN": "",
     "BRAIN_VOICE_WARMUP": "on",
     "BRAIN_TTS_CACHE_ENTRIES": "64",
     "BRAIN_VOSK_MODEL": "vosk-model-small-en-us-0.15",
@@ -113,6 +117,10 @@ class Settings:
     piper_length_scale: float = float(_DEFAULTS["BRAIN_PIPER_LENGTH_SCALE"])
     piper_sentence_silence: float = float(_DEFAULTS["BRAIN_PIPER_SENTENCE_SILENCE"])
     piper_timeout_seconds: int = int(_DEFAULTS["BRAIN_PIPER_TIMEOUT_SECONDS"])
+    phonon_model: str = _DEFAULTS["BRAIN_PHONON_MODEL"]
+    phonon_voice: str = _DEFAULTS["BRAIN_PHONON_VOICE"]
+    phonon_quant: str = _DEFAULTS["BRAIN_PHONON_QUANT"]
+    hf_token: str = _DEFAULTS["BRAIN_HF_TOKEN"]
     voice_warmup: bool = True
     tts_cache_entries: int = int(_DEFAULTS["BRAIN_TTS_CACHE_ENTRIES"])
     vosk_model: str = _DEFAULTS["BRAIN_VOSK_MODEL"]
@@ -167,6 +175,12 @@ class Settings:
                 "web_search_provider must be 'newsapi', 'brave', 'tavily', or 'google-news-rss'")
         if self.stt_engine.casefold() not in {"auto", "off", "vosk", "faster-whisper"}:
             raise ValueError("stt_engine must be auto, off, vosk, or faster-whisper")
+        if self.tts_engine.casefold() not in {"auto", "off", "phonon"}:
+            raise ValueError("tts_engine must be auto, off, or phonon")
+        if not self.phonon_model.strip():
+            raise ValueError("phonon_model must name a Hugging Face model")
+        if not self.phonon_quant.strip():
+            raise ValueError("phonon_quant must not be empty")
         if not 0.5 <= self.piper_length_scale <= 2.0:
             raise ValueError("piper_length_scale must be between 0.5 and 2.0")
         if not 0.0 <= self.piper_sentence_silence <= 2.0:
@@ -261,6 +275,10 @@ def get_settings() -> Settings:
         piper_length_scale=float(os.environ.get("BRAIN_PIPER_LENGTH_SCALE", _DEFAULTS["BRAIN_PIPER_LENGTH_SCALE"])),
         piper_sentence_silence=float(os.environ.get("BRAIN_PIPER_SENTENCE_SILENCE", _DEFAULTS["BRAIN_PIPER_SENTENCE_SILENCE"])),
         piper_timeout_seconds=int(os.environ.get("BRAIN_PIPER_TIMEOUT_SECONDS", _DEFAULTS["BRAIN_PIPER_TIMEOUT_SECONDS"])),
+        phonon_model=os.environ.get("BRAIN_PHONON_MODEL", _DEFAULTS["BRAIN_PHONON_MODEL"]),
+        phonon_voice=os.environ.get("BRAIN_PHONON_VOICE", _DEFAULTS["BRAIN_PHONON_VOICE"]),
+        phonon_quant=os.environ.get("BRAIN_PHONON_QUANT", _DEFAULTS["BRAIN_PHONON_QUANT"]),
+        hf_token=os.environ.get("BRAIN_HF_TOKEN", _DEFAULTS["BRAIN_HF_TOKEN"]).strip(),
         voice_warmup=os.environ.get(
             "BRAIN_VOICE_WARMUP", _DEFAULTS["BRAIN_VOICE_WARMUP"]
         ).casefold() not in {"off", "0", "false", "no"},

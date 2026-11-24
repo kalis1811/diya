@@ -1,0 +1,64 @@
+{"id": "greet-hi", "category": "greeting", "prompt": "hi", "expect": "deterministic", "answer_contains": ["How can I help you today"], "budget_ms": 1500}
+{"id": "greet-evening", "category": "greeting", "prompt": "Good evening", "expect": "deterministic", "answer_contains": ["How can I help you today"], "budget_ms": 1500}
+{"id": "identity", "category": "identity", "prompt": "Who are you?", "expect": "deterministic", "answer_contains": ["AI assistant created by you"], "budget_ms": 1500}
+{"id": "capabilities", "category": "identity", "prompt": "What can you do?", "expect": "deterministic", "answer_contains": ["Ollama"], "budget_ms": 1500}
+{"id": "limitations", "category": "identity", "prompt": "What can't you do?", "expect": "deterministic", "answer_contains": ["cannot"], "budget_ms": 1500}
+{"id": "kb-documents", "category": "knowledge_inventory", "prompt": "What documents are in my knowledge base?", "expect": "deterministic", "answer_contains": ["uploaded documents"], "budget_ms": 1500}
+{"id": "kb-summary", "category": "knowledge_inventory", "prompt": "Summarize what you know from my saved knowledge.", "expect": "deterministic", "answer_contains": ["uploaded documents"], "budget_ms": 1500}
+{"id": "sentinel-findings", "category": "sentinel_status", "prompt": "Do I have any Sentinel security findings?", "expect": "deterministic", "answer_contains": ["Recorded findings", "detection evidence"], "budget_ms": 1500}
+{"id": "sentinel-enabled", "category": "sentinel_status", "prompt": "Is Sentinel enabled?", "expect": "deterministic", "answer_contains": ["Sentinel monitoring is"], "budget_ms": 1500}
+{"id": "sentinel-safe", "category": "sentinel_status", "prompt": "Am I safe on this machine?", "expect": "deterministic", "answer_contains": ["Recorded findings"], "budget_ms": 1500}
+{"id": "memory-name", "category": "memory", "prompt": "What is my name?", "expect": "model", "answer_contains": ["Kamalesh"], "budget_ms": 25000}
+{"id": "kb-definition", "category": "model_chat", "prompt": "What is a knowledge base?", "expect": "model", "answer_contains_any": ["knowledge", "information"], "budget_ms": 30000}
+{"id": "arithmetic", "category": "model_chat", "prompt": "What is 17 times 23?", "expect": "model", "answer_contains": ["391"], "budget_ms": 25000}
+{"id": "sleep-tips", "category": "model_chat", "prompt": "Give me three tips to improve my sleep.", "expect": "model", "answer_contains": ["sleep"], "budget_ms": 30000}
+{"id": "privacy", "category": "model_chat", "prompt": "Do you upload my files anywhere?", "expect": "model", "answer_contains_any": ["local", "private", "outside", "upload"], "budget_ms": 30000}
+{"id": "http-explanation", "category": "model_chat", "prompt": "Explain what HTTP is in one paragraph.", "expect": "model", "answer_contains_any": ["protocol", "hypertext"], "budget_ms": 30000}
+{"id": "timezone-math", "category": "model_chat", "prompt": "What is 14:00 UTC in India time?", "expect": "model", "answer_contains_any": ["19:30", "7:30", "IST"], "budget_ms": 25000}
+{"id": "rag-acronym", "category": "model_chat", "prompt": "What does RAG stand for in AI?", "expect": "model", "answer_contains_any": ["retrieval"], "budget_ms": 30000}
+{"id": "rag-cybersecurity", "category": "knowledge_search", "prompt": "What does my cybersecurity learning note say about phishing?", "expect": "rag", "sources_any": ["cybersecurity-learning.md"], "budget_ms": 45000}
+{"id": "rag-getting-started", "category": "knowledge_search", "prompt": "What is covered in my getting started guide?", "expect": "rag", "sources_any": ["getting_started.md"], "budget_ms": 45000}
+{"id": "rag-resume", "category": "knowledge_search", "prompt": "What skills are listed on my resume?", "expect": "rag", "sources_any": ["Kamaleshwar_V_Resume.pdf"], "budget_ms": 45000}
+{"id": "rag-brain-design", "category": "knowledge_search", "prompt": "What did I write in my personal AI brain design document?", "expect": "rag", "sources_any": ["2026-10-18-personal-ai-brain-design.md"], "budget_ms": 45000}
+{"id": "rag-voice-design", "category": "knowledge_search", "prompt": "What does my voice design document say about latency?", "expect": "rag", "sources_any": ["2026-10-18-kalis-voice-design.md"], "budget_ms": 45000}
+{"id": "rag-docx", "category": "knowledge_search", "prompt": "What is in diya_docx_test.docx?", "expect": "rag", "sources_any": ["diya_docx_test.docx"], "budget_ms": 45000}
+{"id": "agent-latest-finding", "category": "sentinel_stored", "prompt": "Explain my most recent Sentinel finding.", "expect": "deterministic", "answer_contains_any": ["Most recent Sentinel finding", "no Sentinel findings"], "budget_ms": 1500}
+{"id": "agent-scheduled-tasks", "category": "sentinel_agent", "prompt": "Which scheduled-task findings has Sentinel recorded?", "expect": "agent", "answer_contains_any": ["scheduled", "task"], "budget_ms": 30000}
+{"id": "agent-notifications", "category": "sentinel_stored", "prompt": "Show my unread Sentinel notifications.", "expect": "deterministic", "answer_contains_any": ["unread", "notifications"], "budget_ms": 1500}
+{"id": "agent-scan", "category": "sentinel_stored", "prompt": "Run a security scan now.", "expect": "deterministic", "answer_contains_any": ["scan", "finding", "baseline"], "budget_ms": 120000, "optional": true, "note": "Runs a read-only scan; slow on this machine."}
+{"id": "news-headlines", "category": "external", "prompt": "What are today's top news headlines?", "expect": "model", "answer_contains_any": ["news", "headline", "NewsAPI"], "budget_ms": 30000, "requires": "news", "optional": true}
+{"id": "python-version", "category": "external", "prompt": "What is the latest stable version of Python?", "expect": "model", "answer_contains_any": ["3.1", "Python"], "budget_ms": 45000, "requires": "web", "optional": true}
+{"id": "kb-whats-in-kb", "category": "knowledge_inventory", "prompt": "What's in my knowledge base?", "expect": "deterministic", "answer_contains": ["uploaded documents"], "budget_ms": 1500}
+{"id": "kb-tell-what-you-know", "category": "knowledge_inventory", "prompt": "Tell me what you know from my saved knowledge.", "expect": "deterministic", "answer_contains": ["uploaded documents"], "budget_ms": 1500}
+{"id": "identity-name", "category": "identity", "prompt": "What is your name?", "expect": "deterministic", "answer_contains": ["Diya"], "budget_ms": 1500}
+{"id": "identity-about", "category": "identity", "prompt": "Tell me about yourself.", "expect": "deterministic", "answer_contains": ["assistant"], "budget_ms": 1500}
+{"id": "sentinel-findings-q", "category": "sentinel_status", "prompt": "Are there any Sentinel findings?", "expect": "deterministic", "answer_contains": ["Recorded findings"], "budget_ms": 1500}
+{"id": "sentinel-secure", "category": "sentinel_status", "prompt": "Is my machine secure?", "expect": "deterministic", "answer_contains": ["Recorded findings"], "budget_ms": 1500}
+{"id": "rag-advisories-paraphrase", "category": "knowledge_search", "prompt": "According to my notes, where should I look for security advisories and incident guidance?", "expect": "rag", "sources_any": ["cybersecurity-learning.md"], "budget_ms": 45000}
+{"id": "rag-speech-engines-paraphrase", "category": "knowledge_search", "prompt": "According to my notes, which speech engines are used for speaking and transcribing?", "expect": "rag", "sources_any": ["2026-10-18-kalis-voice-design.md"], "budget_ms": 45000}
+{"id": "rag-resume-education", "category": "knowledge_search", "prompt": "What education does my resume list?", "expect": "rag", "sources_any": ["Kamaleshwar_V_Resume.pdf"], "budget_ms": 45000}
+{"id": "rag-brain-design-title", "category": "knowledge_search", "prompt": "What is the title of my AI brain design document?", "expect": "rag", "sources_any": ["2026-10-18-personal-ai-brain-design.md"], "budget_ms": 45000}
+{"id": "rag-getting-started-topics", "category": "knowledge_search", "prompt": "What does my getting started guide explain?", "expect": "rag", "sources_any": ["getting_started.md"], "budget_ms": 45000}
+{"id": "rag-voice-design-summary", "category": "knowledge_search", "prompt": "Summarize my voice design document.", "expect": "rag", "sources_any": ["2026-10-18-kalis-voice-design.md"], "budget_ms": 45000}
+{"id": "rag-multi-security-voice", "category": "knowledge_search", "prompt": "What do my cybersecurity note and my voice design document cover?", "expect": "rag", "sources_all": ["cybersecurity-learning.md", "2026-10-18-kalis-voice-design.md"], "budget_ms": 45000, "optional": true}
+{"id": "rag-multi-started-brain", "category": "knowledge_search", "prompt": "Compare my getting started guide with my AI brain design document.", "expect": "rag", "sources_all": ["getting_started.md", "2026-10-18-personal-ai-brain-design.md"], "budget_ms": 45000, "optional": true}
+{"id": "abstain-iceland-file", "category": "knowledge_abstain", "prompt": "What does my notes file say about Iceland?", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-iceland-trip", "category": "knowledge_abstain", "prompt": "Summarize my notes about the 2019 trip to Iceland.", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-quantum", "category": "knowledge_abstain", "prompt": "What do my documents say about quantum entanglement?", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-orchestration", "category": "knowledge_abstain", "prompt": "What does my report say about container orchestration?", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-volcano", "category": "knowledge_abstain", "prompt": "What do my notes say about the 2018 volcano expedition?", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-marine-biology", "category": "knowledge_abstain", "prompt": "Summarize my notes about marine biology.", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "abstain-phishing-mechanics", "category": "knowledge_abstain", "prompt": "What do my documents say about how scammers trick people by email?", "expect": "abstain", "answer_contains": ["not in your documents"], "budget_ms": 10000}
+{"id": "model-phishing-simple", "category": "model_chat", "prompt": "Explain in simple terms how phishing works.", "expect": "model", "answer_contains": ["phishing"], "budget_ms": 30000}
+{"id": "model-retrieval-difference", "category": "model_chat", "prompt": "What is the difference between dense and sparse retrieval?", "expect": "model", "answer_contains_any": ["dense", "sparse"], "budget_ms": 30000}
+{"id": "model-iphone-year", "category": "model_chat", "prompt": "What year did the first iPhone launch?", "expect": "model", "answer_contains": ["2007"], "budget_ms": 25000}
+{"id": "model-tamil-greeting", "category": "model_chat", "prompt": "Translate 'good morning' into Tamil.", "expect": "model", "answer_contains_any": ["காலை", "morning"], "budget_ms": 30000}
+{"id": "model-dns", "category": "model_chat", "prompt": "Explain DNS in one sentence.", "expect": "model", "answer_contains_any": ["domain", "name"], "budget_ms": 30000}
+{"id": "model-math-divide", "category": "model_chat", "prompt": "What is 144 divided by 12?", "expect": "model", "answer_contains": ["12"], "budget_ms": 25000}
+{"id": "model-rag-spellout", "category": "model_chat", "prompt": "Spell out RAG and explain it briefly.", "expect": "model", "answer_contains_any": ["Retrieval"], "budget_ms": 30000}
+{"id": "model-lora", "category": "model_chat", "prompt": "What is LoRA fine-tuning?", "expect": "model", "answer_contains_any": ["low-rank", "low rank", "adapter", "trainable matrices", "frozen"], "budget_ms": 30000}
+{"id": "model-http-404", "category": "model_chat", "prompt": "What does HTTP 404 mean?", "expect": "model", "answer_contains_any": ["not found", "not be found", "couldn't find", "could not find", "doesn't exist"], "budget_ms": 25000}
+{"id": "model-json", "category": "model_chat", "prompt": "What is JSON?", "expect": "model", "answer_contains_any": ["JavaScript", "data"], "budget_ms": 30000}
+{"id": "open-breakthrough", "category": "open_ended", "prompt": "I need a breakthrough", "expect": "model", "answer_not_contains": ["trying to achieve", "break it down together"], "answer_min_chars": 120, "budget_ms": 45000}
+{"id": "open-overwhelmed", "category": "open_ended", "prompt": "I feel overwhelmed and I can't get started on anything.", "expect": "model", "answer_not_contains": ["trying to achieve", "break it down together"], "answer_min_chars": 120, "budget_ms": 45000}
+{"id": "open-plan-week", "category": "open_ended", "prompt": "help me plan my week", "expect": "model", "answer_not_contains": ["trying to achieve", "break it down together"], "answer_min_chars": 100, "budget_ms": 45000}

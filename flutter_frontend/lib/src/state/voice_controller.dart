@@ -26,8 +26,8 @@ class VoiceController extends ChangeNotifier {
   }) : _playback = playback ?? AudioPlayerSpeechPlayback(),
        _micRecordingStarter = micRecordingStarter ?? startMicRecording,
        _micStreamStarter = micStreamStarter ?? startMicStream,
-       _openLive = voiceSessionOpener ??
-           ((client) => client.openVoiceSession()) {
+       _openLive =
+           voiceSessionOpener ?? ((client) => client.openVoiceSession()) {
     _playbackCompletion = _playback.completed.listen(_onPlaybackCompleted);
   }
 
@@ -196,7 +196,15 @@ class VoiceController extends ChangeNotifier {
     }
     final client = _api();
     if (client == null) return null;
-    final session = await _micRecordingStarter();
+    MicRecording? session;
+    try {
+      session = await _micRecordingStarter();
+    } on Exception {
+      error = 'Could not start the microphone. Check microphone permission and try again.';
+      stage = VoiceStage.error;
+      _notify();
+      return null;
+    }
     if (session == null) {
       error = 'The microphone is not available on this device.';
       _notify();
@@ -230,7 +238,15 @@ class VoiceController extends ChangeNotifier {
     _recordingTicker = null;
     recording = false;
     _notify();
-    final bytes = await session?.stop();
+    Uint8List? bytes;
+    try {
+      bytes = await session?.stop();
+    } on Exception {
+      error = 'Could not finish the recording. Try again.';
+      stage = VoiceStage.error;
+      _notify();
+      return null;
+    }
     stage = bytes == null ? VoiceStage.error : VoiceStage.thinking;
     _notify();
     return bytes;
@@ -244,7 +260,15 @@ class VoiceController extends ChangeNotifier {
     recording = false;
     _notify();
     if (session == null) return null;
-    final bytes = await session.stop();
+    Uint8List? bytes;
+    try {
+      bytes = await session.stop();
+    } on Exception {
+      error = 'Could not finish the recording. Try again.';
+      stage = VoiceStage.error;
+      _notify();
+      return null;
+    }
     if (bytes == null) return null;
     transcribing = true;
     stage = VoiceStage.transcribing;
@@ -258,6 +282,10 @@ class VoiceController extends ChangeNotifier {
       return result['text']?.toString();
     } on DiyaApiException catch (e) {
       error = e.message;
+      _notify();
+      return null;
+    } on Exception {
+      error = 'Could not reach Diya to transcribe this recording. Check the connection and try again.';
       _notify();
       return null;
     } finally {
@@ -330,7 +358,8 @@ class VoiceController extends ChangeNotifier {
       _applyServerState(wakeEnabled ? 'wake_listening' : 'listening');
       _notify();
     } on TimeoutException {
-      error = 'The voice session did not become ready. Check that Diya is running.';
+      error =
+          'The voice session did not become ready. Check that Diya is running.';
       await stopLiveSession(keepError: true);
     } on DiyaApiException catch (e) {
       error = e.message;

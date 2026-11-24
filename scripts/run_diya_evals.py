@@ -104,6 +104,12 @@ def check_case(case: dict, status_code: int, body: dict,
     any_of = case.get("answer_contains_any") or []
     if any_of and not any(needle.casefold() in folded for needle in any_of):
         failures.append("answer missing all of " + ", ".join(repr(n) for n in any_of))
+    for needle in case.get("answer_not_contains") or []:
+        if needle.casefold() in folded:
+            failures.append(f"answer contains banned wording {needle!r}")
+    min_chars = int(case.get("answer_min_chars") or 0)
+    if min_chars and len(answer.strip()) < min_chars:
+        failures.append(f"answer too short: {len(answer.strip())} < {min_chars} chars")
     for expected in case.get("sources_any") or []:
         if expected.casefold() not in _source_files(body):
             failures.append(f"sources missing {expected}")

@@ -115,9 +115,10 @@ redirect/IP checks, conflict screening, and citation validation.
   advertises multi-turn tool use. The current Ollama adapter parses returned
   `tool_calls` for the optional MCP flow, but normal chat does not offer a
   generic function-calling path. Runtime tool-call quality was not measured.
-- `think` is only enabled by `should_use_deep_thinking` for model IDs beginning
-  with `qwen3` or `deepseek-r1`; the configured Nemotron model therefore does
-  not currently use Ollama's `think` option through the extra-thinking UI.
+- `think` is enabled by `should_use_deep_thinking` for explicit extra-thinking
+  requests and recognized complex prompts when the adapter marks the model as
+  thinking-capable. Nemotron 3.5 Bolt E4B is recognized from NVIDIA's documented
+  thinking mode; an unsupported-thinking response disables it for that runtime.
 - JSON output is used for the email-draft generation path and validated by a
   parser. There is no general structured-output contract for other features.
 - Error conversion exists for Ollama and embeddings. The Ollama client does not

@@ -34,6 +34,8 @@ class CachedSpeech:
         except OSError:
             pass
         audio = self._engine.synthesize(text, language)
+        if getattr(self._engine, "served_fallback", False):
+            return audio
         try:
             self._directory.mkdir(parents=True, exist_ok=True)
             fd, temp_name = tempfile.mkstemp(dir=self._directory, suffix=".tmp")
