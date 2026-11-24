@@ -56,4 +56,4 @@ testpaths = ["tests"]
 torch = { index = "pytorch-cu128" }
 
 [dependency-groups]
-dev = ["httpx2>=1.0.0", "pytest>=8.0", "websockets>=15.0"]
+dev = ["httpx2>=2.16.2", "pytest>=8.0", "websockets>=15.0"]
