@@ -5,7 +5,7 @@ description = "Personal AI brain - local RAG over your own material"
 requires-python = ">=3.11.5"
 dependencies = [
     "beautifulsoup4>=4.15.0",
-    "fastapi>=0.144.0",
+    "fastapi>=0.165.0",
     "httpx>=0.28.1",
     "keyring>=25.6.0",
     "llama-index-core>=0.14.25",
