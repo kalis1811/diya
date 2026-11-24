@@ -51,7 +51,9 @@ class FakeEngine:
                      savage=False, hacking=False):
         yield {"type": "delta", "text": "The venue "}
         yield {"type": "delta", "text": "is the old library."}
-        yield {"type": "final", "sources": [{"file": "chat.txt", "snippet": "s", "score": 0.8}],
+        yield {"type": "final", "sources": [{"file": "chat.txt",
+                                                  "snippet": "The notes discuss a bakery on Elm Street.",
+                                                  "score": 0.8}],
                "timing": {"retrieve_ms": 5}}
 
     def chunk_count(self):
@@ -195,6 +197,49 @@ def test_static_research_falls_back_to_wikipedia_without_search_key(tmp_path, mo
     assert response.status_code == 200
     assert "[Reference](https://en.wikipedia.org/wiki/Example)" in response.json()["answer"]
     assert isinstance(observed[0], WikipediaSearchProvider)
+
+
+def test_web_research_checks_claims_against_cited_page_excerpt(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import brain.api as api_module
+
+    url = "https://example.org/verified-page"
+    excerpt = "Retrieved page explains how birds migrate across continents."
+
+    class FakeResearch:
+        SUMMARY_SOURCE_TEXT_CHARS = 1600
+
+        def __init__(self, _provider):
+            pass
+
+        def retrieve(self, _query, limit=5):
+            assert limit == 10
+            return [SimpleNamespace(url=url, text=excerpt)]
+
+        @staticmethod
+        def _page_evidence(text, _query, limit):
+            return text[:limit]
+
+        def summarize(self, _query, _sources, _llm):
+            return {"summary": "The moon is made of cheese.", "citations": [{
+                "id": 1, "title": "Migration notes", "url": url,
+            }], "possible_conflicts": []}
+
+    monkeypatch.setattr(api_module, "WebResearch", FakeResearch)
+    settings = Settings(raw_dir=tmp_path / "raw", index_path=tmp_path / "index",
+                        web_search_provider="newsapi", news_api_key="",
+                        tts_engine="off", stt_engine="off")
+    client = make_client(settings=settings, engine=FakeEngine())
+
+    response = client.post("/query", json={
+        "question": "Research: tell me a fact from the page."})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["evidence_check"]["status"] == "unmatched"
+    assert body["evidence_check"]["claims_unmatched"] > 0
+    assert body["sources"][0]["snippet"] == excerpt
+    assert "unverified by those sources" in body["answer"]
 
 
 def test_configured_tavily_is_selected_for_general_web_research(tmp_path, monkeypatch):
@@ -677,8 +722,22 @@ def test_stream_emits_sse_events():
     text = r.text
     deltas = [json.loads(l[6:]) for l in text.splitlines() if l.startswith("data: ") and "delta" in l]
     final = [json.loads(l[6:]) for l in text.splitlines() if l.startswith("data: ") and "final" in l]
-    assert "".join(d["text"] for d in deltas) == "The venue is the old library."
+    answer = "".join(d["text"] for d in deltas)
+    assert answer.startswith("The venue is the old library.")
+    assert "unverified by those sources" in answer
     assert final and final[0]["sources"][0]["file"] == "chat.txt"
+    assert final[0]["evidence_check"]["claims_unmatched"] > 0
+
+
+def test_query_reports_evidence_coverage_for_retrieved_sources():
+    client = make_client(engine=FakeEngine())
+    response = client.post("/query", json={"question": "Where is the venue in my notes?"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["answer"].startswith("The venue is the old library")
+    assert "unverified by those sources" in body["answer"]
+    assert body["evidence_check"]["method"] == "lexical_overlap_v1"
+    assert body["evidence_check"]["claims_unmatched"] > 0
 
 
 def test_stream_ollama_error_emits_error_event():
@@ -841,17 +900,22 @@ def test_final_review_applies_saved_correction_to_chat_output(
     assert response.status_code == 200
     if endpoint == "/query":
         body = response.json()
-        assert body["answer"] == "The answer is 42."
+        assert body["answer"].startswith("The answer is 42.")
+        assert "unverified by those sources" in body["answer"]
+        assert body["evidence_check"]["status"] == "unmatched"
         assert body["timing"]["review_ms"] == 23
     else:
         events = [json.loads(line[6:]) for line in response.text.splitlines()
                   if line.startswith("data: ")]
         assert any(event.get("type") == "status"
                    and event.get("text") == "Checking saved guidance" for event in events)
-        assert [event["text"] for event in events if event.get("type") == "delta"] == [
-            "The answer is 42."]
+        answer = "".join(event["text"] for event in events
+                         if event.get("type") == "delta")
+        assert answer.startswith("The answer is 42.")
+        assert "unverified by those sources" in answer
         final = next(event for event in events if event.get("type") == "final")
         assert final["review"] == "completed"
+        assert final["evidence_check"]["status"] == "unmatched"
         assert final["timing"]["review_ms"] == 23
 
 
@@ -996,7 +1060,10 @@ def test_hacking_teach_request_is_answered_by_the_model_itself(tmp_path, monkeyp
     events = [json.loads(line[len("data:"):].strip()) for line in lines]
     assert events[0] == {"type": "mode", "savage": False, "hacking": True}
     answer = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
-    assert answer == "The venue is the old library."
+    assert answer.startswith("The venue is the old library.")
+    assert "unverified by those sources" in answer
+    final = next(event for event in events if event.get("type") == "final")
+    assert final["evidence_check"]["claims_unmatched"] > 0
 
 
 def test_hacking_teach_request_passes_hacking_to_the_engine(monkeypatch):
@@ -1021,7 +1088,8 @@ def test_sql_teach_request_without_hacking_uses_the_normal_model_path(tmp_path):
         lines = [line for line in response.iter_lines() if line.startswith("data:")]
     events = [json.loads(line[len("data:"):].strip()) for line in lines]
     answer = "".join(e.get("text", "") for e in events if e.get("type") == "delta")
-    assert answer == "The venue is the old library."
+    assert answer.startswith("The venue is the old library.")
+    assert "unverified by those sources" in answer
 
 
 class FakeVoiceTts:
@@ -1114,11 +1182,16 @@ def test_voice_session_streams_a_spoken_turn(tmp_path):
         kinds = [event["type"] for event in events]
         assert "transcript" in kinds
         assert "delta" in kinds
-        assert kinds.count("audio") == 1
+        # One answer sentence plus one concise spoken evidence warning.
+        assert kinds.count("audio") == 2
+        spoken_answer = "".join(event.get("text", "") for event in events
+                                if event["type"] == "delta")
+        assert "unverified by those sources" in spoken_answer
         transcript = next(event for event in events if event["type"] == "transcript")
         assert transcript["text"] == "where is the venue"
         final = events[-1]
-        assert final["sources"] == [{"file": "chat.txt", "snippet": "s",
+        assert final["sources"] == [{"file": "chat.txt",
+                                     "snippet": "The notes discuss a bakery on Elm Street.",
                                      "score": 0.8}]
         assert final["timing"]["transcribe_ms"] >= 0
         assert final["timing"]["time_to_first_audio_ms"] is not None

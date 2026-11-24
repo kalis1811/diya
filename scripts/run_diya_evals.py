@@ -61,6 +61,33 @@ def _source_files(body: dict) -> list[str]:
     return files
 
 
+def _evidence_check(body: dict) -> dict | None:
+    check = body.get("evidence_check")
+    if isinstance(check, dict):
+        return check
+    reasoning = body.get("reasoning")
+    if isinstance(reasoning, dict) and isinstance(reasoning.get("evidence_check"), dict):
+        return reasoning["evidence_check"]
+    return None
+
+
+def summarize_evidence_checks(rows: list[dict]) -> dict:
+    """Aggregate lexical coverage counts without calling them factual accuracy."""
+    checks = [row["evidence_check"] for row in rows
+              if isinstance(row.get("evidence_check"), dict)]
+    checked = sum(int(item.get("claims_checked", 0)) for item in checks)
+    matched = sum(int(item.get("claims_matched", 0)) for item in checks)
+    unmatched = sum(int(item.get("claims_unmatched", 0)) for item in checks)
+    return {
+        "assessment": "lexical_overlap_only_not_factual_accuracy",
+        "responses_checked": len(checks),
+        "claims_checked": checked,
+        "claims_matched": matched,
+        "claims_unmatched": unmatched,
+        "lexical_match_ratio": round(matched / checked, 3) if checked else None,
+    }
+
+
 def check_case(case: dict, status_code: int, body: dict,
                elapsed_ms: float) -> list[str]:
     """Return failure descriptions; an empty list means the case passed."""
@@ -117,6 +144,26 @@ def check_case(case: dict, status_code: int, body: dict,
         if expected.casefold() not in _source_files(body):
             failures.append(f"sources missing {expected}")
 
+    grounding = case.get("grounding_check")
+    if grounding:
+        evidence = _evidence_check(body)
+        if evidence is None:
+            failures.append("missing evidence-check report")
+        else:
+            minimum = int(grounding.get("minimum_claims_checked", 0))
+            if int(evidence.get("claims_checked", 0)) < minimum:
+                failures.append(
+                    f"too few claims checked: {evidence.get('claims_checked', 0)} < {minimum}")
+            method = grounding.get("method")
+            if method and evidence.get("method") != method:
+                failures.append(f"unexpected evidence-check method: {evidence.get('method')}")
+            max_unmatched = grounding.get("maximum_unmatched_claims")
+            if (max_unmatched is not None
+                    and int(evidence.get("claims_unmatched", 0)) > int(max_unmatched)):
+                failures.append(
+                    f"too many unmatched claims: {evidence.get('claims_unmatched', 0)} "
+                    f"> {max_unmatched}")
+
     budget = int(case.get("budget_ms") or 0)
     if budget and elapsed_ms > budget:
         failures.append(f"over budget: {elapsed_ms:.0f}ms > {budget}ms")
@@ -167,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         for case in runnable:
             timeout = max(15.0, int(case.get("budget_ms") or 30000) / 1000 + 10)
             started = time.perf_counter()
+            body = {}
             try:
                 response = client.post(f"{base_url}/query",
                                        json={"question": case["prompt"]},
@@ -191,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
                       "budget_ms": case.get("budget_ms"),
                       "answer": answer_excerpt,
                       "failures": failures}
+            evidence = _evidence_check(body) if isinstance(body, dict) else None
+            if evidence is not None:
+                result["evidence_check"] = evidence
             results.append(result)
             mark = "PASS" if not failures else ("WARN" if case.get("optional") else "FAIL")
             print(f"{mark} {case['id']:<24} {elapsed_ms:>7.0f}ms / "
@@ -209,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         "passed": passed,
         "failed": len(required_failures),
         "optional_failures": len(optional_failures),
+        "grounding_summary": summarize_evidence_checks(results),
         "skipped": [case["id"] for case in skipped],
         "results": results,
     }

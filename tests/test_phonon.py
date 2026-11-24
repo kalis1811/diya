@@ -197,5 +197,3 @@ def test_resolve_tts_phonon_mode_builds_language_router(monkeypatch):
     assert status == "ready"
     assert isinstance(engine, PhononRouter)
     assert engine.synthesize("vanakkam", language="ta") == b"piper-audio"
-
-\r\n

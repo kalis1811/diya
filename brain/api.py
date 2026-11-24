@@ -30,6 +30,7 @@ from brain.engine import EmptyIndexError, should_use_deep_thinking
 from brain.document_reading import safe_filename
 from brain.ollama_client import OllamaDown, OllamaError
 from brain.response_review import review_response
+from brain.evidence_check import apply_evidence_check
 from brain.document_reading import MAX_UPLOAD_BYTES, extract_and_summarize
 from brain.llm import create_llm_provider
 from brain.reasoning import ReasoningPipeline
@@ -857,6 +858,25 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 max_tokens=settings.deep_think_max_tokens if thinking else None)
         else:
             result = summarize(query, sources, llm_provider)
+        # Preserve short, query-relevant page excerpts beside citations so the
+        # response checker can inspect the same evidence used by the summary.
+        source_by_url = {
+            getattr(source, "url", ""): source for source in sources
+            if getattr(source, "url", "")
+        }
+        extract_evidence = getattr(workflow, "_page_evidence", None)
+        if callable(extract_evidence):
+            excerpt_limit = min(
+                600, int(getattr(workflow, "SUMMARY_SOURCE_TEXT_CHARS", 600)))
+            for citation in result.get("citations", []):
+                if not isinstance(citation, dict) or citation.get("snippet"):
+                    continue
+                source = source_by_url.get(citation.get("url"))
+                source_text = getattr(source, "text", "")
+                if isinstance(source_text, str) and source_text.strip():
+                    excerpt = extract_evidence(source_text, query, excerpt_limit)
+                    if excerpt:
+                        citation["snippet"] = excerpt
         try:
             new_bytes, archived_bytes = archive_research_note(
                 settings, query, result.get("summary", ""), result.get("citations", []))
@@ -945,7 +965,8 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
         return {
             "answer": answer,
             "sources": [{"file": item.get("title", "Web source"),
-                         "snippet": item.get("url", ""), "score": 0.0}
+                         "snippet": item.get("snippet") or item.get("url", ""),
+                         "score": 0.0}
                         for item in citations],
             "timing": {
                 "retrieve_ms": result.get("timing", {}).get("retrieve_ms", 0),
@@ -2498,8 +2519,15 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 req.question, str(result.get("answer", "")),
                 result.get("sources", []), savage, hacking,
                 result.get("timing"))
+            answer, evidence_check = apply_evidence_check(
+                answer, result.get("sources", []))
             result["answer"] = answer
             result["timing"] = timing
+            if evidence_check is not None:
+                result["evidence_check"] = evidence_check
+                if isinstance(result.get("reasoning"), dict):
+                    result["reasoning"] = {
+                        **result["reasoning"], "evidence_check": evidence_check}
             if req.conversation_id and storage.mongo_ready:
                 if storage.get_conversation(req.conversation_id) is None:
                     raise HTTPException(404, "Conversation not found. Start a new chat and try again.")
@@ -2857,12 +2885,18 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 answer, timing, _ = review_answer(
                     req.question, web_followup["answer"], web_followup.get("sources", []),
                     savage, hacking, web_followup.get("timing"), plan=review_plan)
+                answer, evidence_check = apply_evidence_check(
+                    answer, web_followup.get("sources", []))
                 if req.conversation_id and storage.mongo_ready:
                     storage.append_message(req.conversation_id, "user", req.question)
                     storage.append_message(req.conversation_id, "assistant", answer,
                                            web_followup.get("sources", []))
                 yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'final', 'sources': web_followup.get('sources', []), 'timing': timing}, ensure_ascii=False)}\n\n"
+                final = {'type': 'final', 'sources': web_followup.get('sources', []),
+                         'timing': timing}
+                if evidence_check is not None:
+                    final['evidence_check'] = evidence_check
+                yield f"data: {json.dumps(final, ensure_ascii=False)}\n\n"
             return sse_response(web_followup_sse)
         news_answer = get_news_answer(req.question, settings)
         if news_answer is not None:
@@ -2945,12 +2979,18 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 if answer is None:
                     yield f"data: {json.dumps({'type': 'error', 'detail': 'Sentinel context could not be prepared.'}, ensure_ascii=False)}\n\n"
                     return
+                checked_answer, evidence_check = apply_evidence_check(
+                    answer["answer"], answer.get("sources", []))
                 if req.conversation_id and storage.mongo_ready:
                     storage.append_message(req.conversation_id, "user", req.question)
                     storage.append_message(req.conversation_id, "assistant",
-                                           answer["answer"], answer.get("sources", []))
-                yield f"data: {json.dumps({'type': 'delta', 'text': answer['answer']}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'final', 'sources': answer.get('sources', []), 'agent': answer.get('agent', {}), 'timing': answer['timing']}, ensure_ascii=False)}\n\n"
+                                           checked_answer, answer.get("sources", []))
+                yield f"data: {json.dumps({'type': 'delta', 'text': checked_answer}, ensure_ascii=False)}\n\n"
+                final = {'type': 'final', 'sources': answer.get('sources', []),
+                         'agent': answer.get('agent', {}), 'timing': answer['timing']}
+                if evidence_check is not None:
+                    final['evidence_check'] = evidence_check
+                yield f"data: {json.dumps(final, ensure_ascii=False)}\n\n"
             return sse_response(sentinel_sse)
         hacking_lesson = (hacking and _is_security_learning_question(req.question)
                           and _asks_to_be_taught(req.question))
@@ -2977,13 +3017,19 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 answer, timing, _ = review_answer(
                     req.question, researched["answer"], researched.get("sources", []),
                     savage, hacking, researched.get("timing"), plan=review_plan)
+                answer, evidence_check = apply_evidence_check(
+                    answer, researched.get("sources", []))
                 if req.conversation_id and storage.mongo_ready:
                     storage.append_message(req.conversation_id, "user", req.question)
                     storage.append_message(req.conversation_id, "assistant", answer,
                                            researched.get("sources", []))
                 yield f"data: {json.dumps({'type': 'status', 'text': 'Preparing an answer from source findings'}, ensure_ascii=False)}\n\n"
                 yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'final', 'sources': researched.get('sources', []), 'timing': timing}, ensure_ascii=False)}\n\n"
+                final = {'type': 'final', 'sources': researched.get('sources', []),
+                         'timing': timing}
+                if evidence_check is not None:
+                    final['evidence_check'] = evidence_check
+                yield f"data: {json.dumps(final, ensure_ascii=False)}\n\n"
             return sse_response(research_sse)
         active_engine = current_engine()
         if active_engine is None:
@@ -2999,6 +3045,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 def memory_sse():
                     try:
                         answer_parts = []
+                        buffer_answer = review_plan[0] or bool(evidence)
                         yield f"data: {json.dumps({'type': 'status', 'text': 'Checking your saved preferences'}, ensure_ascii=False)}\n\n"
                         yield f"data: {json.dumps({'type': 'status', 'text': 'Preparing a clear answer'}, ensure_ascii=False)}\n\n"
                         for delta in llm_provider.chat_stream([
@@ -3019,7 +3066,7 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                                 req.question, req.deep_think, settings.llm_model,
                                 llm_provider.model_capabilities()) else None,
                             keep_alive=settings.keep_alive):
-                            if review_plan[0]:
+                            if buffer_answer:
                                 answer_parts.append(delta)
                             else:
                                 yield f"data: {json.dumps({'type': 'delta', 'text': delta}, ensure_ascii=False)}\n\n"
@@ -3031,8 +3078,19 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                             answer, timing, _ = review_answer(
                                 req.question, ''.join(answer_parts), sources,
                                 savage, hacking, timing, plan=review_plan)
+                        elif buffer_answer:
+                            answer = ''.join(answer_parts)
+                        else:
+                            answer = ""
+                        evidence_check = None
+                        if buffer_answer:
+                            answer, evidence_check = apply_evidence_check(answer, sources)
+                        if buffer_answer and answer:
                             yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
-                        yield f"data: {json.dumps({'type': 'final', 'sources': sources, 'timing': timing}, ensure_ascii=False)}\n\n"
+                        final = {'type': 'final', 'sources': sources, 'timing': timing}
+                        if evidence_check is not None:
+                            final['evidence_check'] = evidence_check
+                        yield f"data: {json.dumps(final, ensure_ascii=False)}\n\n"
                     except OllamaError as e:
                         yield f"data: {json.dumps({'type': 'error', 'detail': str(e)}, ensure_ascii=False)}\n\n"
                 return sse_response(memory_sse)
@@ -3051,20 +3109,38 @@ def create_app(engine=None, settings=None, browser_opener=None, tts=None, stt=No
                 with engine_lock.read():
                     stream_engine = engine or active_engine
                     for event in stream_engine.query_stream(req.question, **stream_args):
-                        if review_plan[0] and event.get("type") == "delta":
+                        if event.get("type") == "delta":
                             answer_parts.append(str(event.get("text", "")))
+                            if review_plan[0]:
+                                continue
+                            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                             continue
-                        if review_plan[0] and event.get("type") == "final":
-                            yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                        if event.get("type") == "final":
                             sources = event.get("sources", [])
                             timing = event.get("timing", {})
-                            answer, timing, reviewed = review_answer(
-                                req.question, ''.join(answer_parts), sources,
-                                savage, hacking, timing, plan=review_plan)
-                            event["timing"] = timing
-                            if reviewed:
-                                event["review"] = "completed"
-                            yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
+                            draft = ''.join(answer_parts)
+                            if review_plan[0]:
+                                yield f"data: {json.dumps({'type': 'status', 'text': 'Checking saved guidance'}, ensure_ascii=False)}\n\n"
+                                answer, timing, reviewed = review_answer(
+                                    req.question, draft, sources,
+                                    savage, hacking, timing, plan=review_plan)
+                                event["timing"] = timing
+                                if reviewed:
+                                    event["review"] = "completed"
+                            else:
+                                answer = draft
+                            answer, evidence_check = apply_evidence_check(answer, sources)
+                            if evidence_check is not None:
+                                event["evidence_check"] = evidence_check
+                            if isinstance(event.get("reasoning"), dict):
+                                event["reasoning"]["evidence_check"] = evidence_check
+                            original = draft.rstrip()
+                            warning = (answer[len(original):]
+                                       if answer.startswith(original) else "")
+                            if review_plan[0]:
+                                yield f"data: {json.dumps({'type': 'delta', 'text': answer}, ensure_ascii=False)}\n\n"
+                            elif warning:
+                                yield f"data: {json.dumps({'type': 'delta', 'text': warning}, ensure_ascii=False)}\n\n"
                         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             except OllamaError as e:
                 yield f"data: {json.dumps({'type': 'error', 'detail': str(e)})}\n\n"

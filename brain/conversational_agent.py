@@ -176,6 +176,7 @@ def _sources_from_output(tool_name: str, value: dict) -> list[dict[str, Any]]:
     if not isinstance(citations, list):
         return []
     return [{"file": str(item.get("title") or "Web source"),
-             "snippet": str(item.get("url") or ""), "score": 0.0}
+             "snippet": str(item.get("snippet") or item.get("url") or ""),
+             "score": 0.0}
             for item in citations if isinstance(item, dict)
             and str(item.get("url", "")).startswith(("https://", "http://"))]

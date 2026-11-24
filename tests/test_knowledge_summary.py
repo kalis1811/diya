@@ -50,4 +50,7 @@ def test_knowledge_base_definition_is_not_an_inventory_question(tmp_path):
     response = client.post(
         "/query", json={"question": "What is a knowledge base?"})
     assert response.status_code == 200
-    assert response.json()["answer"] == "The venue is the old library [chat.txt]."
+    body = response.json()
+    assert body["answer"].startswith("The venue is the old library [chat.txt].")
+    assert "unverified by those sources" in body["answer"]
+    assert body["evidence_check"]["claims_unmatched"] > 0

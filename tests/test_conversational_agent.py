@@ -1,4 +1,4 @@
-from brain.conversational_agent import ConversationalAgent
+from brain.conversational_agent import ConversationalAgent, _sources_from_output
 from brain.llm import ChatResult, ModelCapabilities
 from brain.tool_registry import ToolDefinition, ToolPermission, ToolRegistry
 
@@ -101,3 +101,12 @@ def test_returns_none_when_model_supports_neither_tool_interface():
 
     assert agent.run([{"role": "user", "content": "Search my memory."}],
                      ("memory.search",)) is None
+
+
+def test_web_tool_sources_preserve_retrieved_evidence_excerpts():
+    assert _sources_from_output("web.research", {
+        "citations": [{"title": "Docs", "url": "https://example.org/docs",
+                       "snippet": "The excerpt used for the research summary."}],
+    }) == [{"file": "Docs",
+            "snippet": "The excerpt used for the research summary.",
+            "score": 0.0}]

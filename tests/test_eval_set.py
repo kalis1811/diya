@@ -74,6 +74,14 @@ def test_eval_set_covers_every_route_with_realistic_budgets():
     assert sum(1 for case in cases if case.get("optional")) <= 5
 
 
+def test_every_rag_eval_measures_evidence_coverage():
+    rag_cases = [case for case in _cases() if case["expect"] == "rag"]
+    assert rag_cases
+    for case in rag_cases:
+        assert case["grounding_check"]["method"] == "lexical_overlap_v1"
+        assert case["grounding_check"]["minimum_claims_checked"] >= 1
+
+
 def test_check_case_accepts_a_clean_deterministic_answer():
     runner = _runner()
     case = {"id": "x", "expect": "deterministic",
@@ -118,6 +126,45 @@ def test_check_case_matches_expected_source_files():
     miss = runner.check_case(
         case, 200, {"answer": "", "timing": {"tokens": 0}, "sources": []}, 10)
     assert any("no sources" in failure for failure in miss)
+
+
+def test_grounding_eval_requires_report_and_expected_claim_coverage():
+    runner = _runner()
+    case = {"id": "grounded", "expect": "rag", "budget_ms": 5000,
+            "grounding_check": {"minimum_claims_checked": 2,
+                                "method": "lexical_overlap_v1"}}
+    body = {"answer": "one two", "timing": {"tokens": 10},
+            "sources": [{"file": "notes.md", "snippet": "one two"}],
+            "evidence_check": {"method": "lexical_overlap_v1",
+                               "claims_checked": 2, "claims_matched": 1,
+                               "claims_unmatched": 1}}
+    assert runner.check_case(case, 200, body, 10) == []
+    missing = {key: value for key, value in body.items() if key != "evidence_check"}
+    assert any("missing evidence-check" in failure
+               for failure in runner.check_case(case, 200, missing, 10))
+    underchecked = {**body, "evidence_check": {**body["evidence_check"],
+                                               "claims_checked": 1}}
+    assert any("too few claims" in failure
+               for failure in runner.check_case(case, 200, underchecked, 10))
+
+
+def test_grounding_summary_reports_denominators_and_avoids_accuracy_claims():
+    runner = _runner()
+    summary = runner.summarize_evidence_checks([
+        {"evidence_check": {"claims_checked": 4, "claims_matched": 3,
+                            "claims_unmatched": 1}},
+        {"evidence_check": {"claims_checked": 2, "claims_matched": 1,
+                            "claims_unmatched": 1}},
+        {"id": "no-check"},
+    ])
+    assert summary == {
+        "assessment": "lexical_overlap_only_not_factual_accuracy",
+        "responses_checked": 2,
+        "claims_checked": 6,
+        "claims_matched": 4,
+        "claims_unmatched": 2,
+        "lexical_match_ratio": 0.667,
+    }
 
 
 def test_check_case_requires_every_sources_all_entry():
